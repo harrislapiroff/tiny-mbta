@@ -58,9 +58,11 @@ export class MapRenderer {
 
 	// Fetch regions nearest the given ground point first, a few at a time.
 	pumpRegions(cx, cy) {
+		if (this.loaded === this.regions.size) return
+		const now = performance.now()
 		const active = [...this.regions.values()].filter((r) => r.state === 'loading').length
 		if (active >= 6) return
-		const idle = [...this.regions.values()].filter((r) => r.state === 'idle')
+		const idle = [...this.regions.values()].filter((r) => r.state === 'idle' && !(r.retryAt > now))
 		if (!idle.length) return
 		const d = (r) => Math.hypot((r.bb[0] + r.bb[2]) / 2 - cx, (r.bb[1] + r.bb[3]) / 2 - cy)
 		idle.sort((a, b) => (a.priority ? -1 : 0) - (b.priority ? -1 : 0) || d(a) - d(b))
@@ -77,6 +79,9 @@ export class MapRenderer {
 				r.worker.postMessage({ type: 'region', id: r.name, buf }, [buf])
 			})
 			.catch((e) => {
+				// back off, so a missing file or a dropped connection isn't retried every frame
+				r.fails = (r.fails || 0) + 1
+				r.retryAt = performance.now() + Math.min(60000, 1000 * 2 ** r.fails)
 				console.warn('region', r.name, e)
 				r.state = 'idle'
 			})

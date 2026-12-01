@@ -2,7 +2,7 @@ import { createGL } from './gl.js'
 import { MapRenderer } from './map.js'
 import { View } from './view.js'
 import { skyState } from './sky.js'
-import { S, project, hex } from './config.js'
+import { S, project, unproject, hex } from './config.js'
 import { Trains } from './trains.js'
 import { Overlay } from './overlay.js'
 import { UI } from './ui.js'
@@ -12,11 +12,23 @@ const params = new URLSearchParams(location.search)
 const canvas = document.getElementById('gl')
 const cover = document.getElementById('welcome')
 const stopWelcome = welcomeTrain(document.getElementById('welcome-train'))
+const FOG = hex('#d9e0e3')
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// Replace the welcome line with a message when the app can't start.
+function fail(message) {
+	const p = cover.querySelector('p')
+	p.textContent = message
+	p.classList.add('error')
+	cover.setAttribute('role', 'alert')
+	cover.dataset.failed = '1'
+	stopWelcome()
+}
 
 // The cover is the colour the map fades into: tinted for night like the map itself.
 {
 	const sky = skyState(Date.now())
-	const fog = hex('#d9e0e3').map((c, i) => Math.round(c * sky.tint[i] * 255))
+	const fog = FOG.map((c, i) => Math.round(c * sky.tint[i] * 255))
 	cover.style.setProperty('--fog', fog.join(' '))
 	if (sky.night > 0.5) {
 		cover.style.setProperty('--ink', '#e8edf1')
@@ -27,8 +39,7 @@ const stopWelcome = welcomeTrain(document.getElementById('welcome-train'))
 
 const gl = createGL(canvas)
 if (!gl) {
-	cover.querySelector('p').textContent = 'Tiny MBTA needs WebGL 2, which this browser doesn’t offer.'
-	stopWelcome()
+	fail('Tiny MBTA needs WebGL 2, which this browser doesn’t offer.')
 	throw new Error('no webgl2')
 }
 const view = new View(canvas)
@@ -58,10 +69,25 @@ async function boot() {
 		view.cu = ax
 		view.cv = ay * S
 	}
+	// a shared view: #lat,lon,zoom (kept up to date as the map is moved)
+	const shared = location.hash.slice(1).split(',').map(Number)
+	if (shared.length === 3 && shared.every(Number.isFinite)) {
+		const [hx, hy] = project(shared[1], shared[0])
+		view.cu = hx
+		view.cv = hy * S
+		view.scale = shared[2]
+	}
 	view.clamp()
 	trains.mapBounds = map.bounds
+	// buses can be hidden (the panel's toggle, remembered; or ?buses=0)
+	let buses = params.get('buses')
+	try {
+		buses ??= localStorage.getItem('tiny-mbta:buses')
+	} catch {}
+	trains.showBuses = buses !== '0'
 	if (params.has('clean')) for (const id of ['hud', 'zoom', 'panel-toggle']) document.getElementById(id).style.display = 'none'
 	overlay = new Overlay(document.getElementById('labels'), trains)
+	trains.onRoutes = () => overlay.build()
 	ui = new UI(trains, view)
 	view.attach((x, y) => pick(x, y, true))
 	view.hover = (x, y) => canvas.classList.toggle('clickable', !!pick(x, y, false))
@@ -69,7 +95,9 @@ async function boot() {
 	document.getElementById('zoom-out').onclick = () => view.animateTo(view.cu, view.cv, view.scale / 1.8, 350)
 	window.addEventListener('resize', () => view.resize())
 	window.addEventListener('keydown', (e) => {
+		if (e.target.closest?.('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return
 		if (e.key === 'Escape' && trains.selected) trains.select(null)
+		if (e.key === '0') home()
 	})
 	// a lost GPU context can't be patched up piecemeal: start over cleanly
 	canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
@@ -79,6 +107,31 @@ async function boot() {
 		trains.start(snap)
 	} else trains.start()
 	requestAnimationFrame(loop)
+}
+
+// Back to the opening view of downtown.
+function home() {
+	trains.select(null)
+	const [x, y] = project(START.lon, START.lat)
+	view.animateTo(x, y * S, START.scale, reducedMotion ? 0 : 700)
+}
+
+// Keep the address bar pointing at the current view, once it has come to rest.
+let hashed = '', hashSettle = 0
+function shareView(now, moving) {
+	if (moving || !opened) {
+		hashSettle = now
+		return
+	}
+	if (now - hashSettle < 500) return
+	const [lon, lat] = unproject(view.cu, view.cv / S)
+	const h = `#${lat.toFixed(5)},${lon.toFixed(5)},${view.scale.toFixed(3)}`
+	if (h === hashed) return
+	hashed = h
+	hashSettle = now // also spaces out writes: browsers throttle replaceState
+	try {
+		history.replaceState(null, '', h)
+	} catch {}
 }
 
 function pick(x, y, act) {
@@ -113,7 +166,7 @@ function loop(now) {
 	const sky = skyState(Date.now())
 	view.tint = sky.tint
 	view.night = sky.night
-	view.fog = hex('#d9e0e3').map((c, i) => c * sky.tint[i])
+	view.fog = FOG.map((c, i) => c * sky.tint[i])
 	gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 	gl.viewport(0, 0, view.pw, view.ph)
 	gl.clearColor(view.fog[0], view.fog[1], view.fog[2], 1)
@@ -134,6 +187,7 @@ function loop(now) {
 		fpsN = 0
 		fpsT = now
 	}
+	shareView(now, moving)
 	govern(now, dt)
 }
 
@@ -156,9 +210,11 @@ function govern(now, dt) {
 function open() {
 	opened = true
 	// a gentle settle from a little further out, as the cover lifts
-	const target = view.scale
-	view.scale = Math.max(view.minScale, target * 0.62)
-	view.animateTo(view.cu, view.cv, target, 2600)
+	if (!reducedMotion) {
+		const target = view.scale
+		view.scale = Math.max(view.minScale, target * 0.62)
+		view.animateTo(view.cu, view.cv, target, 2600)
+	}
 	cover.classList.add('open')
 	setTimeout(() => {
 		cover.remove()
@@ -169,4 +225,5 @@ function open() {
 boot().catch((e) => {
 	console.error(e)
 	document.body.dataset.error = String(e.stack || e)
+	if (!opened) fail('Tiny MBTA couldn’t load its map. Check the connection and reload to try again.')
 })

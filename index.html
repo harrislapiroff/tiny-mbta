@@ -4,13 +4,14 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<title>Tiny MBTA</title>
-		<meta name="description" content="A tiny, live Boston: every subway and commuter rail train, running through a little model of the city." />
+		<meta name="description" content="A tiny, live Boston: every subway, trolley, bus and commuter rail vehicle, running through a little model of the city." />
 		<meta property="og:type" content="website" />
 		<meta property="og:title" content="Tiny MBTA" />
-		<meta property="og:description" content="A tiny, live Boston: every subway and commuter rail train, running through a little model of the city." />
+		<meta property="og:description" content="A tiny, live Boston: every subway, trolley, bus and commuter rail vehicle, running through a little model of the city." />
 		<meta property="og:image" content="og.jpg" />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content="A 2.5D model of downtown Boston with MBTA trains running through it." />
 		<meta name="twitter:card" content="summary_large_image" />
 		<meta name="theme-color" content="#d9e0e3" />
 		<link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -40,15 +41,22 @@
 			.body { padding: 2px 12px 10px; }
 			.icon-btn { display: grid; place-items: center; flex: 0 0 24px; height: 28px; padding: 0; border: 0; background: transparent; color: #777; cursor: pointer; }
 			.icon-btn:hover { color: #222; }
+			button:focus-visible, a:focus-visible { outline: 2px solid #1f6feb; outline-offset: 1px; border-radius: 4px; }
 			.icon-btn svg { width: 13px; height: 13px; }
 			.back { margin-left: -6px; color: inherit; }
 			#panel-close { margin: 0 -8px 0 auto; }
 			#intro { color: #777; margin: 0 0 8px; }
 			#intro a { color: inherit; }
 			.row-btn { display: flex; align-items: center; width: 100%; min-height: 26px; padding: 0; border: 0; background: transparent; color: #555; font: inherit; text-align: left; cursor: pointer; }
+			.row-btn.plain::after { display: none; }
+			.row-btn:hover { color: #222; }
 			.row-btn::after { content: ''; width: 6px; height: 6px; margin-left: auto; margin-right: 3px; border-top: 1.5px solid #999; border-right: 1.5px solid #999; transform: rotate(45deg); }
 			#counts { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
-			.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px 2px 6px; border-radius: 10px; background: #f3f5f6; color: #444; font-size: 11px; }
+			.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px 2px 6px; border: 0; border-radius: 10px; background: #f3f5f6; color: #444; font: inherit; font-size: 11px; cursor: pointer; }
+			.chip:hover:enabled { background: #e8ecee; }
+			.chip:disabled { cursor: default; color: #999; }
+			.chip:disabled b { color: inherit; }
+			.chip:focus-visible { border-radius: 10px; }
 			.chip i { width: 7px; height: 7px; border-radius: 50%; }
 			.chip b { font-weight: 600; color: #222; }
 			#feed { color: #999; font-size: 10px; margin: 2px 0 0; }
@@ -85,6 +93,7 @@
 			#zoom button { width: 32px; height: 32px; border: 0; background: #fff; color: #444; font: 500 18px/1 Figtree, system-ui, sans-serif; cursor: pointer; }
 			#zoom button + button { border-top: 1px solid #eef0f1; }
 			#zoom button:hover { background: #f5f7f8; }
+			#zoom button:focus-visible { outline-offset: -2px; }
 			@media (max-width: 600px) {
 				#hud { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; }
 				#hud.collapsed { transform: translateY(8px); }
@@ -96,15 +105,16 @@
 			}
 			#welcome { --fog: 217 224 227; --ink: #3b4a57; --glow: rgb(255 255 255 / .9); position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: rgb(var(--fog)); transition: background-color 1.2s ease; }
 			#welcome p { margin: 0; padding: 0 24px; text-align: center; font: 600 clamp(22px, 5vw, 34px)/1.2 Figtree, system-ui, sans-serif; letter-spacing: .01em; color: var(--ink); text-shadow: 0 1px 12px var(--glow); transition: opacity 1.4s ease .6s, transform 1.4s ease .6s; }
+			#welcome p.error { max-width: 420px; font-size: 16px; font-weight: 500; }
 			#welcome canvas { display: block; width: 260px; height: 128px; margin: 4px auto 0; }
 			#welcome.open { pointer-events: none; background-color: rgb(var(--fog) / 0); }
 			#welcome.open p { opacity: 0; transform: translateY(-8px); }
-			@media (prefers-reduced-motion: reduce) { #hud, .page { transition: none; } }
+			@media (prefers-reduced-motion: reduce) { #hud, .page, #welcome, #welcome p { transition: none; } }
 		</style>
 	</head>
 	<body>
-		<canvas id="gl" class="layer"></canvas>
-		<canvas id="labels" class="layer"></canvas>
+		<canvas id="gl" class="layer" role="img" aria-label="Live map of MBTA trains, trolleys and buses moving through a model of Boston"></canvas>
+		<canvas id="labels" class="layer" aria-hidden="true"></canvas>
 		<aside id="hud" class="panel" data-view="home" aria-label="Tiny MBTA">
 			<div id="pages">
 				<section id="home-page" class="page">
@@ -113,8 +123,9 @@
 						<button id="panel-close" class="icon-btn" type="button" aria-label="Hide panel" title="Hide"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9" /></svg></button>
 					</header>
 					<div class="body">
-						<p id="intro">A small live model of Boston. Every subway, Green Line and commuter rail train on the map is real, running where the MBTA says it is right now. Trains in tunnels show through the city like an x-ray. Tap one to ride along.</p>
-						<div id="counts"></div>
+						<p id="intro">A small live model of Boston. Every subway and commuter rail train, trolley and bus on the map is real, running where the MBTA says it is right now. Trains in tunnels show through the city like an x-ray. Tap one to ride along.</p>
+						<div id="counts" role="group" aria-label="Vehicles running now, by line"></div>
+						<button id="buses-toggle" class="row-btn plain" type="button">Hide buses</button>
 						<button id="attribution-open" class="row-btn" type="button">Attribution</button>
 						<p id="feed">Connecting…</p>
 					</div>
@@ -126,7 +137,7 @@
 					</header>
 					<div class="body">
 						<p>Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org">OpenFreeMap</a> and <a href="https://openmaptiles.org">OpenMapTiles</a>.<br />Building heights come from OpenStreetMap where known and are estimated elsewhere; trees are placed by rule, not surveyed.</p>
-						<p>Trains: <a href="https://www.mbta.com/developers/v3-api">MBTA V3 API</a> (vehicle positions and predictions). Between updates, positions are extrapolated along the track from the MBTA's own arrival predictions.</p>
+						<p>Vehicles: <a href="https://www.mbta.com/developers/v3-api">MBTA V3 API</a> (vehicle positions and predictions). Between updates, trains are moved along the track from the MBTA's own arrival predictions; buses and the Mattapan trolley follow their routes from one reported position to the next, so they run a few seconds behind. Each direction is drawn on its own track or side of the street, worked out from the map.</p>
 						<p>Not affiliated with or endorsed by the MBTA. Inspired by <a href="https://tinysfo.com">Tiny SFO</a>.</p>
 						<p>Type: Figtree, SIL Open Font License.</p>
 					</div>
@@ -135,30 +146,31 @@
 					<header class="head">
 						<button id="panel-back" class="icon-btn back" type="button" aria-label="Back"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="11.5 15.25 5.25 9 11.5 2.75" /></svg></button>
 						<h2 id="train-title">Train</h2>
-						<button id="panel-follow" class="icon-btn" type="button" aria-label="Follow train" aria-pressed="false" title="Follow">
+						<button id="panel-follow" class="icon-btn" type="button" aria-label="Follow" aria-pressed="false" title="Follow">
 							<svg class="on" viewBox="0 0 18 18" fill="currentColor"><circle cx="9" cy="9" r="3" /><path d="M2.75 7.5a.75.75 0 0 0 .75-.75v-2c0-.69.56-1.25 1.25-1.25h2a.75.75 0 0 0 0-1.5h-2A2.75 2.75 0 0 0 2 4.75v2c0 .41.34.75.75.75Zm10.5-5.5h-2a.75.75 0 0 0 0 1.5h2c.69 0 1.25.56 1.25 1.25v2a.75.75 0 0 0 1.5 0v-2A2.75 2.75 0 0 0 13.25 2Zm2 8.5a.75.75 0 0 0-.75.75v2c0 .69-.56 1.25-1.25 1.25h-2a.75.75 0 0 0 0 1.5h2A2.75 2.75 0 0 0 16 13.25v-2a.75.75 0 0 0-.75-.75Zm-8.5 4h-2c-.69 0-1.25-.56-1.25-1.25v-2a.75.75 0 0 0-1.5 0v2A2.75 2.75 0 0 0 4.75 16h2a.75.75 0 0 0 0-1.5Z" /></svg>
 							<svg class="off" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="2.25" /><path d="M2.75 6.75v-2c0-1.1.9-2 2-2h2M11.25 2.75h2c1.1 0 2 .9 2 2v2M15.25 11.25v2c0 1.1-.9 2-2 2h-2M6.75 15.25h-2c-1.1 0-2-.9-2-2v-2" /></svg>
 						</button>
 					</header>
-					<canvas id="train-preview"></canvas>
+					<canvas id="train-preview" aria-hidden="true"></canvas>
 					<div class="body">
 						<p id="train-dest"></p>
 						<p id="train-status"></p>
 						<section class="sec"><h3>Next stops</h3><ol id="train-next"></ol></section>
-						<section class="sec"><h3>Train</h3><dl id="train-details"></dl></section>
+						<section class="sec"><h3>Details</h3><dl id="train-details"></dl></section>
 					</div>
 					<footer id="train-updated"></footer>
 				</section>
 			</div>
 		</aside>
 		<button id="panel-toggle" class="panel" type="button" hidden><svg width="12" height="12" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h12M3 9h12M3 13h12" /></svg>Tiny MBTA</button>
-		<div id="zoom" class="panel"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">−</button></div>
+		<div id="zoom" class="panel" role="group" aria-label="Zoom"><button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button><button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (−)">−</button></div>
 		<div id="welcome" role="status" aria-label="Loading the map">
-			<p>Welcome to Tiny MBTA<canvas id="welcome-train"></canvas></p>
+			<p>Welcome to Tiny MBTA<canvas id="welcome-train" aria-hidden="true"></canvas></p>
 		</div>
+		<noscript><p style="position: fixed; inset: auto 0 24px; z-index: 1001; margin: 0; text-align: center">Tiny MBTA needs JavaScript to draw the map.</p></noscript>
 		<script>
 			// Never leave the cover up if something fails before the app opens it.
-			setTimeout(function () { var c = document.getElementById('welcome'); if (!c || c.classList.contains('open')) return; c.classList.add('open'); setTimeout(function () { c.remove() }, 2200) }, 30000)
+			setTimeout(function () { var c = document.getElementById('welcome'); if (!c || c.classList.contains('open') || c.dataset.failed) return; c.classList.add('open'); setTimeout(function () { c.remove() }, 2200) }, 30000)
 		</script>
 		<script type="module" src="./main.js"></script>
 	</body>

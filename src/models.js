@@ -206,10 +206,71 @@ export function locomotive(color) {
 	return { ...b.out(), length: L, width: W, height: H, lights: { x: x1 - 0.28, y: 0.95, z: 2.0 } }
 }
 
+// A low-floor transit bus: white with bands in the given colour. `artic` adds the bellows of a 60 ft bus.
+export function bus(color, L = 12.2, artic = false) {
+	const c = hexf(color)
+	const W = 2.55, H = 3.0
+	const b = new B()
+	const x0 = -L / 2, x1 = L / 2, w = W / 2, zb = 0.35
+	const WHITE = hexf('#eef0f1')
+	const axles = artic ? [x1 - 2.6, x0 + L * 0.42, x0 + 2.6] : [x1 - 2.6, x0 + 3.2]
+	for (const tx of axles) b.box(tx - 0.5, tx + 0.5, -w * 0.99, w * 0.99, 0, 0.95, TRUCK)
+	b.box(x0, x1, -w, w, zb, H, WHITE, { top: ROOF })
+	b.sidePanel(x0 + 0.02, x1 - 0.02, zb, zb + 0.7, w, c)
+	b.sidePanel(x0 + 0.02, x1 - 0.02, H - 0.42, H - 0.1, w, c)
+	const zw0 = zb + 1.15, zw1 = zb + 2.1
+	const n = Math.round((L - 1.6) / 1.5)
+	for (let k = 0; k < n; k++) {
+		const s0 = x0 + 0.9 + ((L - 1.6) * k) / n + 0.07, s1 = x0 + 0.9 + ((L - 1.6) * (k + 1)) / n - 0.07
+		b.sidePanel(s0, s1, zw0, zw1, w, GLASS, 0.8)
+	}
+	if (artic) b.sidePanel(x0 + L * 0.36, x0 + L * 0.36 + 0.9, zb, H - 0.05, w, hexf('#3d4146'))
+	// windscreen, bumper band and destination sign; rear window
+	b.endPanel(x1, -w * 0.9, w * 0.9, zb + 0.95, H - 0.4, GLASS, 0.3)
+	b.endPanel(x1, -w * 0.92, w * 0.92, zb + 0.1, zb + 0.75, c)
+	b.endPanel(x1, -w * 0.62, w * 0.62, H - 0.36, H - 0.08, BLACK, 0.6)
+	b.endPanel(x0, -w * 0.75, w * 0.75, zb + 1.5, H - 0.5, GLASS, 0.3)
+	// roof: a stripe in the colour so buses read from above, and the air-conditioning unit
+	b.quad([x0 + 0.3, -w * 0.45, H + 0.012], [x1 - 0.3, -w * 0.45, H + 0.012], [x1 - 0.3, w * 0.45, H + 0.012], [x0 + 0.3, w * 0.45, H + 0.012], [0, 0, 1], c)
+	b.box(x0 + 1.2, x0 + 3.6, -w * 0.6, w * 0.6, H, H + 0.28, STEEL2)
+	return { ...b.out(), length: L, width: W, height: H + 0.28, lights: { x: L / 2 + 0.02, y: w * 0.7, z: zb + 0.45 } }
+}
+
+// The Mattapan Line's PCC streetcar: orange below, cream above, with a trolley pole.
+export function pcc() {
+	const L = 14.2, W = 2.54, H = 3.05
+	const b = new B()
+	const x0 = -L / 2, x1 = L / 2, w = W / 2, zb = 0.45
+	const ORANGE = hexf('#e5701c'), CREAM = hexf('#f1e7cc'), SILVER = hexf('#b9bdc1'), MAROON = hexf('#7a2a25')
+	for (const tx of [x0 + 2.6, x1 - 2.6]) b.box(tx - 1.0, tx + 1.0, -w * 0.8, w * 0.8, 0, 0.75, TRUCK)
+	b.box(x0, x1, -w, w, zb, H - 0.3, CREAM, { top: SILVER })
+	b.roof(x0, x1, w, H - 0.3, 0.3, SILVER)
+	b.sidePanel(x0 + 0.02, x1 - 0.02, zb, zb + 1.05, w, ORANGE)
+	b.sidePanel(x0 + 0.02, x1 - 0.02, zb + 1.05, zb + 1.17, w, MAROON)
+	const zw0 = zb + 1.3, zw1 = zb + 2.05
+	const n = 9
+	for (let k = 0; k < n; k++) {
+		const s0 = x0 + 0.8 + ((L - 1.6) * k) / n + 0.08, s1 = x0 + 0.8 + ((L - 1.6) * (k + 1)) / n - 0.08
+		b.sidePanel(s0, s1, zw0, zw1, w, GLASS, 0.8)
+	}
+	for (const s of [1, -1]) {
+		const xe = (s * L) / 2
+		b.endPanel(xe, -w * 0.8, w * 0.8, zw0, zw1 + 0.05, GLASS, 0.3)
+		b.endPanel(xe, -w * 0.92, w * 0.92, zb + 0.05, zb + 1.05, ORANGE)
+	}
+	// trolley pole, trailing up and back to the wire
+	b.box(-0.6, 0.6, -0.25, 0.25, H, H + 0.18, TRUCK)
+	b.quad([0, -0.05, H + 0.15], [0, 0.05, H + 0.15], [-5.2, 0.05, H + 1.45], [-5.2, -0.05, H + 1.45], norm([0.24, 0, 1]), TRUCK)
+	return { ...b.out(), length: L, width: W, height: H, lights: { x: L / 2 + 0.02, y: 0, z: zb + 0.75 } }
+}
+
 export const CAR = {
 	Red: { len: 21.0, gap: 0.9 },
 	Orange: { len: 21.3, gap: 0.9 },
 	Blue: { len: 14.8, gap: 0.8 },
 	Green: { len: 22.6, gap: 0.6 },
 	CR: { len: 25.9, gap: 1.1, loco: 21.2 },
+	Bus: { len: 12.2 },
+	SL: { len: 18.3 },
+	Mattapan: { len: 14.2 },
 }
