@@ -1,6 +1,6 @@
 // Builds GPU-ready geometry for one map block. Runs in a worker so meshing never stalls a frame.
 import earcut from 'earcut'
-import { LINE_CLASSES, LINE_STYLE } from './config.js'
+import { LINE_CLASSES, LINE_STYLE, LINE_MARKING, JUNCTION_ROADS } from './config.js'
 
 const Q = 0.25 // metres per stored unit
 const BRIDGE = 1
@@ -17,8 +17,10 @@ const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '
 const CONCRETE = hexb('#c9c3b8')
 const PLATFORM = hexb('#d7d3cb')
 
-// Lines are written as per-segment instances: a(xyz) b(xyz) along-distance packed-class
-const LINE_FLOATS = 8
+// Lines are written as per-segment instances: a(xyz) b(xyz) along-distance packed-class, then the stretch of the
+// line (as along-distances) between the junctions behind and ahead, where lane markings may be drawn, and for one
+// side of a divided road, half the distance to the other side (positive if that is on the left of A→B)
+const LINE_FLOATS = 11
 
 // Mesh vertex: pos f32x3 | normal i8x3 + material u8 | colour u8x4 | uv i16x2  (24 bytes)
 class MeshBuilder {
@@ -457,6 +459,214 @@ function parseRegion(u8) {
 	return keys
 }
 
+// Where roads meet. For every road line: the junctions along it as { d: distance along, sb: how far back from the
+// junction its markings stop, xw: whether it gets a stop line and a crosswalk there }.
+// The map's road lines are split at junctions, so roads that meet share a vertex.
+const FAR = 1e6
+function junctions(blk) {
+	if (blk.junc) return blk.junc
+	const out = (blk.junc = new Map())
+	const isRoad = (ln) => JUNCTION_ROADS.includes(LINE_CLASSES[ln.cls])
+	// Usually roads that meet share a vertex. But a side street can end against the middle of a straight stretch
+	// of the road it joins, which has no vertex there: give it one, at the side street's end point.
+	const CELL = 50, ends = new Map()
+	const vkey = (p, k, flags) => `${Math.round(p[k * 3] * 4)},${Math.round(p[k * 3 + 1] * 4)},${flags & BRIDGE},${Math.round(p[k * 3 + 2] / 2)}`
+	// road segments by grid cell, as [line, segment, ...]
+	const index = () => {
+		const grid = new Map()
+		blk.lines.forEach((ln, l) => {
+			if (!isRoad(ln)) return
+			const p = ln.pts, n = p.length / 3
+			for (let k = 0; k < n - 1; k++) {
+				const x0 = Math.floor(Math.min(p[k * 3], p[k * 3 + 3]) / CELL), x1 = Math.floor(Math.max(p[k * 3], p[k * 3 + 3]) / CELL)
+				const y0 = Math.floor(Math.min(p[k * 3 + 1], p[k * 3 + 4]) / CELL), y1 = Math.floor(Math.max(p[k * 3 + 1], p[k * 3 + 4]) / CELL)
+				for (let i = x0; i <= x1; i++)
+					for (let j = y0; j <= y1; j++) {
+						const c = i * 4096 + j
+						if (!grid.has(c)) grid.set(c, [])
+						grid.get(c).push(l, k)
+					}
+			}
+		})
+		return grid
+	}
+	const grid = index()
+	blk.lines.forEach((ln) => {
+		if (!isRoad(ln)) return
+		for (let k = 0; k < ln.pts.length / 3; k++) {
+			const key = vkey(ln.pts, k, ln.flags)
+			ends.set(key, (ends.get(key) || 0) + 1)
+		}
+	})
+	const inserts = new Map() // line -> [[segment, t, x, y, z]]
+	blk.lines.forEach((ln, l) => {
+		if (!isRoad(ln)) return
+		const p = ln.pts, n = p.length / 3
+		for (const k of n > 1 ? [0, n - 1] : []) {
+			if (ends.get(vkey(p, k, ln.flags)) > 1) continue
+			const x = p[k * 3], y = p[k * 3 + 1], z = p[k * 3 + 2]
+			const cand = grid.get(Math.floor(x / CELL) * 4096 + Math.floor(y / CELL)) || []
+			for (let i = 0; i < cand.length; i += 2) {
+				const l2 = cand[i], k2 = cand[i + 1], o = blk.lines[l2]
+				if (l2 === l || (o.flags & BRIDGE) !== (ln.flags & BRIDGE)) continue
+				const q = o.pts, ax = q[k2 * 3], ay = q[k2 * 3 + 1], dx = q[k2 * 3 + 3] - ax, dy = q[k2 * 3 + 4] - ay, L2 = dx * dx + dy * dy
+				if (L2 < 1) continue
+				const t = ((x - ax) * dx + (y - ay) * dy) / L2
+				const zt = q[k2 * 3 + 2] + (q[k2 * 3 + 5] - q[k2 * 3 + 2]) * t
+				if (t * Math.sqrt(L2) < 0.5 || (1 - t) * Math.sqrt(L2) < 0.5 || Math.hypot(x - ax - dx * t, y - ay - dy * t) > 0.35 || Math.abs(zt - z) > 1) continue
+				if (!inserts.has(l2)) inserts.set(l2, [])
+				inserts.get(l2).push([k2, t, x, y, z])
+				break
+			}
+		}
+	})
+	// ... or two roads can simply cross, with no vertex on either
+	const seen = new Set()
+	const put = (l, k, t, x, y, z) => {
+		if (!inserts.has(l)) inserts.set(l, [])
+		inserts.get(l).push([k, t, x, y, z])
+	}
+	for (const cand of grid.values()) {
+		for (let i = 0; i < cand.length; i += 2)
+			for (let j = i + 2; j < cand.length; j += 2) {
+				const la = cand[i], ka = cand[i + 1], lb = cand[j], kb = cand[j + 1]
+				if (la === lb) continue
+				const A = blk.lines[la], B = blk.lines[lb]
+				if ((A.flags & BRIDGE) !== (B.flags & BRIDGE)) continue
+				const id = `${la},${ka},${lb},${kb}`
+				if (seen.has(id)) continue
+				seen.add(id)
+				const p = A.pts, q = B.pts
+				const ax = p[ka * 3], ay = p[ka * 3 + 1], adx = p[ka * 3 + 3] - ax, ady = p[ka * 3 + 4] - ay
+				const bx = q[kb * 3], by = q[kb * 3 + 1], bdx = q[kb * 3 + 3] - bx, bdy = q[kb * 3 + 4] - by
+				const den = adx * bdy - ady * bdx
+				if (Math.abs(den) < 1e-6) continue
+				const t = ((bx - ax) * bdy - (by - ay) * bdx) / den, u = ((bx - ax) * ady - (by - ay) * adx) / den
+				if (t < 0 || t > 1 || u < 0 || u > 1) continue
+				const za = p[ka * 3 + 2] + (p[ka * 3 + 5] - p[ka * 3 + 2]) * t, zb = q[kb * 3 + 2] + (q[kb * 3 + 5] - q[kb * 3 + 2]) * u
+				if (Math.abs(za - zb) > 1) continue
+				// if one road already has a vertex here, use it for both, so the two agree on where they meet
+				const la_ = Math.hypot(adx, ady), lb_ = Math.hypot(bdx, bdy)
+				const endA = t * la_ < 0.5 ? ka : (1 - t) * la_ < 0.5 ? ka + 1 : -1, endB = u * lb_ < 0.5 ? kb : (1 - u) * lb_ < 0.5 ? kb + 1 : -1
+				if (endA >= 0 && endB >= 0) continue
+				if (endA >= 0) put(lb, kb, u, p[endA * 3], p[endA * 3 + 1], zb)
+				else if (endB >= 0) put(la, ka, t, q[endB * 3], q[endB * 3 + 1], za)
+				else {
+					const x = Math.round((ax + adx * t) * 4) / 4, y = Math.round((ay + ady * t) * 4) / 4
+					put(la, ka, t, x, y, za)
+					put(lb, kb, u, x, y, zb)
+				}
+			}
+	}
+	for (const [l, list] of inserts) {
+		const old = blk.lines[l].pts, n = old.length / 3
+		list.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+		const pts = []
+		let i = 0
+		for (let k = 0; k < n; k++) {
+			pts.push(old[k * 3], old[k * 3 + 1], old[k * 3 + 2])
+			for (; i < list.length && list[i][0] === k; i++) pts.push(list[i][2], list[i][3], list[i][4])
+		}
+		blk.lines[l].pts = Float32Array.from(pts)
+	}
+	const at = new Map() // vertex -> [line, vertex index, ...]
+	const info = []
+	blk.lines.forEach(({ cls, flags, pts }, l) => {
+		const name = LINE_CLASSES[cls]
+		if (!JUNCTION_ROADS.includes(name)) return
+		const n = pts.length / 3
+		const D = new Float32Array(n)
+		for (let k = 0; k < n; k++) {
+			if (k) D[k] = D[k - 1] + Math.hypot(pts[k * 3] - pts[k * 3 - 3], pts[k * 3 + 1] - pts[k * 3 - 2])
+			// same place, same level: a bridge passing over a street is not a junction
+			const key = vkey(pts, k, flags)
+			let list = at.get(key)
+			if (!list) at.set(key, (list = []))
+			list.push(l, k)
+		}
+		info[l] = { D, n, pts, flags, hw: LINE_STYLE[name][2] / 2, len: D[n - 1], mark: LINE_MARKING[name] || 0, divided: false, motorway: name === 'motorway' }
+	})
+	// Divided roads are mapped as two lines, one for each side. Find each marked road's other half: a road of
+	// the same standing running alongside, close by. med[l][k] is half the distance to it from segment k,
+	// positive when it lies to the left of the segment.
+	const med = (blk.median = new Map())
+	const grid2 = index()
+	info.forEach((me, l) => {
+		if (!me.mark || me.n < 2) return
+		const m = new Float32Array(me.n - 1)
+		let paired = 0, signed = 0
+		for (let k = 0; k < me.n - 1; k++) {
+			const p = me.pts, dx = p[k * 3 + 3] - p[k * 3], dy = p[k * 3 + 4] - p[k * 3 + 1], len = Math.hypot(dx, dy)
+			if (len < 1e-3) continue
+			const ux = dx / len, uy = dy / len, mx = p[k * 3] + dx / 2, my = p[k * 3 + 1] + dy / 2
+			let best = 0
+			for (let ci = -1; ci <= 1; ci++)
+				for (let cj = -1; cj <= 1; cj++) {
+					const cand = grid2.get((Math.floor(mx / CELL) + ci) * 4096 + Math.floor(my / CELL) + cj) || []
+					for (let i = 0; i < cand.length; i += 2) {
+						const o = info[cand[i]], k2 = cand[i + 1]
+						if (!o.mark || (o.flags & BRIDGE) !== (me.flags & BRIDGE)) continue
+						const q = o.pts, ax = q[k2 * 3], ay = q[k2 * 3 + 1], ex = q[k2 * 3 + 3] - ax, ey = q[k2 * 3 + 4] - ay, el = Math.hypot(ex, ey)
+						if (el < 1e-3) continue
+						// (both sides are sometimes one line, out and back round the end of the median)
+						const along = (ux * ex + uy * ey) / el
+						if (cand[i] === l ? along > -0.93 : Math.abs(along) < 0.93) continue
+						const t = ((mx - ax) * ex + (my - ay) * ey) / (el * el)
+						if (t < 0 || t > 1) continue
+						// signed distance to the other line: positive on our left
+						const side = (ax + ex * t - mx) * -uy + (ay + ey * t - my) * ux
+						if (Math.abs(side) < 3 || Math.abs(side) > me.hw + o.hw + 8) continue
+						if (!best || Math.abs(side) < Math.abs(best)) best = side
+					}
+				}
+			m[k] = best / 2
+			if (best) (paired += len), (signed += Math.sign(best) * len)
+		}
+		// one side of a divided road for most of its length; where a stretch found no partner, assume the usual gap
+		if (paired < me.len * 0.6 || Math.abs(signed) < paired * 0.8) return
+		const sign = Math.sign(signed)
+		const typical = Array.from(m).filter((v) => Math.sign(v) === sign).map(Math.abs).sort((a, b) => a - b)
+		const fill = typical[typical.length >> 1]
+		for (let k = 0; k < m.length; k++) if (Math.sign(m[k]) !== sign) m[k] = sign * fill
+		med.set(l, m)
+		me.divided = true
+	})
+	for (const list of at.values()) {
+		if (list.length < 4) continue
+		// every arm leaving this point: a unit direction and the road it belongs to
+		const arms = []
+		for (let i = 0; i < list.length; i += 2) {
+			const l = list[i], k = list[i + 1], { pts, n } = info[l]
+			for (const q of [k - 1, k + 1]) {
+				if (q < 0 || q >= n) continue
+				const dx = pts[q * 3] - pts[k * 3], dy = pts[q * 3 + 1] - pts[k * 3 + 1], len = Math.hypot(dx, dy)
+				if (len > 1e-3) arms.push({ l, k, dx: dx / len, dy: dy / len })
+			}
+		}
+		for (let i = 0; i < list.length; i += 2) {
+			const l = list[i], k = list[i + 1], me = info[l]
+			const mine = arms.find((a) => a.l === l && a.k === k)
+			if (!mine) continue
+			// the widest road met at a real angle: slip roads and the same road carrying on don't count
+			let cross = null
+			for (const a of arms) {
+				if (a.l === l && a.k === k) continue
+				if (Math.abs(mine.dx * a.dy - mine.dy * a.dx) < 0.57) continue
+				// (nor do the short links across the median between the two sides of a divided road)
+				if (info[a.l].len < 22 && me.divided) continue
+				if (!cross || info[a.l].hw > cross.hw) cross = info[a.l]
+			}
+			if (!cross) continue
+			// a stop line and crosswalk where the road met is a through street; side streets only break the lines
+			const xw = cross.hw >= 5 && !me.motorway && !cross.motorway
+			if (!xw && me.hw < 5) continue
+			if (!out.has(l)) out.set(l, [])
+			out.get(l).push({ d: me.D[k], sb: cross.hw + (xw ? 4.4 : 1.0), xw })
+		}
+	}
+	return out
+}
+
 function meshGround(blk) {
 	if (blk.groundMesh) return blk.groundMesh
 	const verts = [], idx = []
@@ -503,6 +713,7 @@ function mesh(key, lod) {
 	const segs = new Map() // class key -> cell -> [floats]
 	const mb = new MeshBuilder(lod > 0 ? 16384 : 4096)
 	const glows = []
+	const junc = junctions(blk)
 	blk.lines.forEach(({ cls, flags, pts: flat }, l) => {
 		const n = flat.length / 3
 		const pts = []
@@ -514,16 +725,28 @@ function mesh(key, lod) {
 		const key = cls * 2 + (bridge ? 1 : 0)
 		let byCell = segs.get(key)
 		if (!byCell) segs.set(key, (byCell = new Map()))
+		const J = lod > 0 ? junc.get(l) : null
+		const M = lod > 0 ? blk.median.get(l) : null
 		let d = 0
 		for (let k = 0; k < n - 1; k++) {
 			const a = pts[k], b = pts[k + 1]
+			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
 			// bridges join with butt ends inside a chain (round caps would poke out on slopes)
-			const caps = bridge ? (k === 0 ? 1 : 0) + (k === n - 2 ? 2 : 0) : 3
+			let caps = bridge ? (k === 0 ? 1 : 0) + (k === n - 2 ? 2 : 0) : 3
+			// markings run from clear of the junction behind this segment to short of the one ahead
+			let from = -FAR, to = FAR, xFrom = false, xTo = false
+			if (J)
+				for (const j of J) {
+					if (j.d <= d + 0.01 && j.d + j.sb > from) (from = j.d + j.sb), (xFrom = j.xw)
+					if (j.d >= d + len - 0.01 && j.d - j.sb < to) (to = j.d - j.sb), (xTo = j.xw)
+				}
+			// (two junctions too close together for both crosswalks get neither)
+			if (to > from - 2) caps += (xFrom ? 4 : 0) + (xTo ? 8 : 0)
 			const c = cellOf((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
 			let arr = byCell.get(c)
 			if (!arr) byCell.set(c, (arr = []))
-			arr.push(a[0], a[1], a[2] + (bridge ? 0.02 : 0), b[0], b[1], b[2] + (bridge ? 0.02 : 0), d, cls + flags * 256 + caps * 65536)
-			d += Math.hypot(b[0] - a[0], b[1] - a[1])
+			arr.push(a[0], a[1], a[2] + (bridge ? 0.02 : 0), b[0], b[1], b[2] + (bridge ? 0.02 : 0), d, cls + flags * 256 + caps * 65536, from, to, M ? M[k] : 0)
+			d += len
 		}
 		if (bridge) bridgeParts(mb, pts, Math.max(st[0], st[2]) / 2, lod)
 		if (lod > 0 && st[4] === 0 && st[2] >= 8 && !(flags & 4)) {
@@ -633,7 +856,10 @@ function mesh(key, lod) {
 	return res
 }
 
-self.onmessage = async (e) => {
+// (exported for the unit tests, which run outside a worker)
+export { junctions }
+
+if (typeof self !== 'undefined') self.onmessage = async (e) => {
 	const m = e.data
 	try {
 		if (m.type === 'region') {

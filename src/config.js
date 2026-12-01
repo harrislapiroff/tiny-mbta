@@ -67,6 +67,14 @@ export const LINE_STYLE = {
 	runway: [0, '#000', 46, '#5c6066', 4, 10], taxiway: [0, '#000', 23, '#6c7075', 4, 9],
 }
 
+// How each road class is striped (see LINE_FS in shaders.js):
+// 1 a double yellow centre line; 2 that, and solid white lines marking off the parking lanes;
+// 3 that, and dashed lane lines, two lanes each way; 4 one carriageway of a divided road: three lanes, a yellow
+// line on the left edge and a white one on the right. OpenStreetMap draws each side of a divided road separately.
+export const LINE_MARKING = { motorway: 4, trunk: 4, primary: 3, secondary: 2, tertiary: 1 }
+// Roads that form junctions worth marking; driveways, alleys and car parks don't interrupt the lines.
+export const JUNCTION_ROADS = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor']
+
 export const ROUTE_COLORS = {
 	Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C', Mattapan: '#DA291C', Bus: '#FFC72C', SL: '#7C878E',
 }
