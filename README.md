@@ -25,7 +25,7 @@ Pushes to `main` are tested, built and deployed to GitHub Pages by `.github/work
 
 ### The MBTA feed
 
-The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open): vehicles every 10 s, and train predictions about every 20 s in batches of 60 trips. Bus predictions are fetched only for the selected bus. Without an API key the MBTA allows 20 requests per minute per IP, which one viewer stays under but several viewers behind one IP (an office, a kiosk) may not. To use a [key](https://api-v3.mbta.com/register), set `MBTA_API_KEY` when building (`MBTA_API_KEY=… npm run build`, or a repository variable of that name for the Pages workflow). The key ends up in the public bundle, so use one made for this site.
+The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open): vehicles every 10 s, and every rail line's predictions in one request every 20 s: about 9 requests a minute. Bus predictions are fetched only for the selected bus (one more request every 20 s while one is selected). Without an API key the MBTA allows 20 requests per minute per IP, which leaves room for two viewers behind one IP but not many (an office, a kiosk). To use a [key](https://api-v3.mbta.com/register), set `MBTA_API_KEY` when building (`MBTA_API_KEY=… npm run build`, or a repository variable of that name for the Pages workflow). The key ends up in the public bundle, so use one made for this site.
 
 ### URL options
 

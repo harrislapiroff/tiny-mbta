@@ -9,7 +9,7 @@ const API = 'https://api-v3.mbta.com'
 // Optional MBTA API key, baked in at build time (MBTA_API_KEY=… npm run build). It raises the rate limit from
 // 20 to 1000 requests a minute; like anything in a static site it is public, so use a key made for this purpose.
 const API_KEY = typeof __MBTA_API_KEY__ === 'string' ? __MBTA_API_KEY__ : ''
-const VEHICLE_POLL_MS = 10000, PREDICTION_POLL_MS = 18000, HIDDEN_POLL_MS = 30000, REQUEST_TIMEOUT_MS = 12000
+const VEHICLE_POLL_MS = 10000, PREDICTION_POLL_MS = 20000, HIDDEN_POLL_MS = 30000, REQUEST_TIMEOUT_MS = 12000
 const DMID = (DEPTH_MIN + DEPTH_MAX) / 2, DHALF = (DEPTH_MAX - DEPTH_MIN) / 2
 
 // Per line: acceleration (m/s²), top speed (m/s) and a typical station dwell (s).
@@ -48,6 +48,7 @@ export class Trains {
 	async load() {
 		const t = await (await fetch(this.base + 'transit.json')).json()
 		this.routes = t.routes
+		this.railRoutes = { ...t.routes } // (bus routes are added to this.routes later)
 		this.stops = t.stops
 		this.shapes = new Map(Object.entries(t.shapes).map(([id, s]) => [id, new Shape(id, s)]))
 		this.byRoute = new Map()
@@ -181,6 +182,7 @@ export class Trains {
 			console.warn('vehicles', e)
 			this.status = { ...this.status, ok: false, error: String(e.message || e) }
 			wait = (e.retry || 15) * 1000
+			if (e.retry) this.quietUntil = Date.now() + e.retry * 1000
 			this.emit()
 		}
 		this.polling = false
@@ -188,28 +190,26 @@ export class Trains {
 		this.vt = setTimeout(() => this.pollVehicles(), wait)
 	}
 	async pollPredictions() {
-		// Trains run to their predictions. There are far too many buses to ask for them all within the rate limit,
-		// and buses don't need them to move, so only the selected one is fetched.
+		// Trains run to their predictions: every rail line's in one request, by route. (Asking by trip took a
+		// request per 60 trains, which with the vehicle polls ran close to the keyless limit of 20 a minute, and
+		// over it with a second tab open.) There are far too many buses to ask for theirs, and buses don't need
+		// them to move, so only the selected one's are fetched.
+		if (Date.now() < (this.quietUntil || 0)) return
 		this.pollSelected()
-		const trips = [...this.vehicles.values()].filter((v) => !v.solo && v.tripId).map((v) => v.tripId)
-		if (!trips.length) return
 		try {
-			const out = { data: [] }
-			for (let i = 0; i < trips.length; i += 60) {
-				const j = await this.get(`/predictions?filter[trip]=${trips.slice(i, i + 60).map(encodeURIComponent).join(',')}&${PREDICTION_FIELDS}`)
-				out.data.push(...j.data)
-			}
-			this.ingestPredictions(out)
+			this.ingestPredictions(await this.get(`/predictions?filter[route]=${Object.keys(this.railRoutes).map(encodeURIComponent).join(',')}&${PREDICTION_FIELDS}`))
 		} catch (e) {
 			console.warn('predictions', e)
+			if (e.retry) this.quietUntil = Date.now() + e.retry * 1000
 		}
 	}
 	// Next stops for the selected bus or trolley, with the stop names (bus stops aren't in transit.json).
 	async pollSelected() {
 		const rec = this.vehicles.get(this.selected)
-		if (!rec?.solo || !rec.tripId || this.status.snapshot) return
+		// (the trolley's predictions come with the trains')
+		if (rec?.kind !== 'Bus' || !rec.tripId || this.status.snapshot || Date.now() < (this.quietUntil || 0)) return
 		// selections can change quickly (stepping through a line): leave a gap between requests
-		const wait = 3000 - (Date.now() - (this.lastSelectedPoll || 0))
+		const wait = 5000 - (Date.now() - (this.lastSelectedPoll || 0))
 		if (wait > 0) {
 			clearTimeout(this.st)
 			this.st = setTimeout(() => this.pollSelected(), wait)
@@ -225,6 +225,7 @@ export class Trains {
 			this.emit()
 		} catch (e) {
 			console.warn('predictions', e)
+			if (e.retry) this.quietUntil = Date.now() + e.retry * 1000
 		}
 	}
 	ingestVehicles(j) {
@@ -277,7 +278,7 @@ export class Trains {
 			const list = byTrip.get(rec.tripId)
 			if (list) {
 				rec.preds = list.sort((a, b) => a.seq - b.seq)
-				this.plan(rec)
+				if (!rec.solo) this.plan(rec)
 			}
 		}
 		this.emit()
