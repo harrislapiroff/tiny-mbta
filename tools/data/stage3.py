@@ -1,4 +1,4 @@
-import pickle, math, struct, json, gzip, collections, sys
+import pickle, math, struct, json, gzip, collections, sys, os
 import numpy as np
 import shapely
 from shapely.geometry import box, Polygon, LineString, MultiPolygon
@@ -17,11 +17,27 @@ LCLS = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'servi
         'rail', 'subway', 'light_rail', 'platform', 'pier', 'stream', 'river', 'runway', 'taxiway', 'cycleway', 'footway']
 FILLW = {'minor': 8.5, 'tertiary': 10.5, 'secondary': 12.5, 'primary': 14}
 
-import os
-T = pickle.load(open('trees.pkl','rb'))
-sub = np.random.default_rng(3).random(len(T))
-T = T[~(((T[:,3]==3)|(T[:,3]==0)) & (sub>0.8))]
-print('trees', len(T))
+# Trees: [x, y, size, kind]. trees.pkl is the raw scatter (thinned here); trees_kept.pkl is the set already in the
+# published map, saved by trees_from_map.py, used as it is.
+if os.path.exists('trees_kept.pkl'):
+    T = pickle.load(open('trees_kept.pkl', 'rb'))
+else:
+    T = pickle.load(open('trees.pkl','rb'))
+    sub = np.random.default_rng(3).random(len(T))
+    T = T[~(((T[:,3]==3)|(T[:,3]==0)) & (sub>0.8))]
+# no trees inside buildings or in the roadway (the map under them may have changed since they were placed)
+btree = STRtree([b[0] for b in out_b])
+tp = shapely.points(T[:, 0], T[:, 1])
+bad = np.zeros(len(T), bool)
+bad[btree.query(tp, predicate='within')[0]] = True
+ROADW = {'motorway': 15.5, 'trunk': 13.5, 'primary': 14, 'secondary': 12.5, 'tertiary': 10.5, 'minor': 8.5, 'service': 5, 'busway': 7, 'rail': 3, 'subway': 3, 'light_rail': 3}
+rl = [(l, ROADW[lc] / 2 + 0.6) for (lc, fl, l) in lines_out if lc in ROADW and not fl & 1]
+rtree = STRtree([l for l, _ in rl])
+pi, li = rtree.query(tp, predicate='dwithin', distance=8.5)
+near = shapely.distance(tp[pi], np.array([rl[k][0] for k in li])) < np.array([rl[k][1] for k in li])
+bad[pi[near]] = True
+print('trees', len(T), 'dropped', int(bad.sum()))
+T = T[~bad]
 # ---------------- chunk + write ----------------
 BS = 1000.0
 X0, Y0, X1, Y1 = MAPBOX.bounds
@@ -61,7 +77,10 @@ for (lc, fl, l) in lines_out:
         r = l.intersection(cb)
         for ll in (r.geoms if hasattr(r, 'geoms') else [r]):
             if ll.geom_type == 'LineString' and ll.length > 0.05:
-                blk(i, j)['lines'].append((li, fl, np.array(ll.coords)))
+                co = np.array(ll.coords)
+                # one-way roads must come out of the clip still pointing the way traffic goes
+                if fl & 8 and l.project(shapely.Point(co[0][:2])) > l.project(shapely.Point(co[-1][:2])): co = co[::-1]
+                blk(i, j)['lines'].append((li, fl, co))
 
 for (p, h, mh, synth, r) in out_b:
     c = p.representative_point()
@@ -89,9 +108,9 @@ def ring_out(w, pts, cur):
     for x, y in Qp:
         w.i(x - cur[0]); w.i(y - cur[1]); cur[0] = x; cur[1] = y
 
-import os
-os.makedirs('../tinymbta/public/map', exist_ok=True)
-for f in os.listdir('../tinymbta/public/map'): os.remove('../tinymbta/public/map/' + f)
+MAPDIR = os.path.join(PUBLIC, 'map')
+os.makedirs(MAPDIR, exist_ok=True)
+for f in os.listdir(MAPDIR): os.remove(os.path.join(MAPDIR, f))
 meta = []
 RG = 2
 regions = collections.defaultdict(list)
@@ -152,8 +171,8 @@ for (I, J), items in sorted(regions.items()):
             w.byte(min(255, int(tr[k, 2] * 20))); w.byte(int(tr[k, 3]))
         meta.append({'i': i, 'j': j, 'r': f'{I}_{J}', 'bb': [round(v, 1) for v in bb], 'nb': len(b['blds'])})
     gz = gzip.compress(bytes(w.b), 9)
-    open(f'../tinymbta/public/map/{I}_{J}.bin', 'wb').write(gz)
+    open(os.path.join(MAPDIR, f'{I}_{J}.bin'), 'wb').write(gz)
     total += len(gz)
 M = {'bounds': [X0, Y0, X1, Y1], 'bs': BS, 'q': Q, 'ni': NI, 'nj': NJ, 'rg': RG, 'blocks': meta}
-json.dump(M, open('../tinymbta/public/map/index.json', 'w'))
+json.dump(M, open(os.path.join(MAPDIR, 'index.json'), 'w'))
 print('regions', len(regions), 'total gz', total)

@@ -5,16 +5,17 @@
 // The MBTA publishes one path per line, shared by both directions, so trains drawn on it meet head-on.
 // This lays each shape over the map's own rail lines (OpenStreetMap maps every track), finds the pair of
 // tracks the line runs on, and records how far to the right of the published path the right-hand track is.
-// Where the map has no track to follow (tunnels), trains keep a standard distance right of the path.
+// Tunnels are followed the same way, from the list stage2.py keeps of them. Where no track is mapped at all,
+// trains keep a standard distance right of the path.
 // The result is an `o` array per shape: decimetres to the right of travel at each vertex of `p`.
 // Vertices are added to `p` where the offset changes between existing ones. Safe to run again.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { mapLines, SegmentIndex } from './mbta.mjs'
+import { mapLines, tunnelLines, SegmentIndex, smoothOffsets } from './mbta.mjs'
 import { LINE_CLASSES, kindOf } from '../../src/config.js'
 
 const STEP = 10 // metres between samples
 const DEFAULT = 2.0 // half the usual spacing of a pair of tracks
-const REACH = 11 // how far from the published path a track may be
+const REACH = 12 // how far from the published path a track may be
 const FILE = process.argv[2] || 'public/transit.json'
 
 const { lines } = mapLines()
@@ -25,6 +26,9 @@ for (const l of lines) {
 }
 index.any = new SegmentIndex(40)
 for (const l of lines) if (index[LINE_CLASSES[l.cls]]) for (let k = 1; k < l.pts.length; k++) index.any.add(l.pts[k - 1], l.pts[k])
+// the same again for the tunnels, which the map leaves out
+const under = { rail: new SegmentIndex(40), subway: new SegmentIndex(40), light_rail: new SegmentIndex(40), any: new SegmentIndex(40) }
+for (const [cls, pts] of tunnelLines()) if (under[cls]) for (let k = 1; k < pts.length; k++) (under[cls].add(pts[k - 1], pts[k]), under.any.add(pts[k - 1], pts[k]))
 const CLASS = { Red: 'subway', Orange: 'subway', Blue: 'subway', Green: 'light_rail', Mattapan: 'light_rail', CR: 'rail' }
 
 // Tracks running our way near a point, as distances to the right of travel (negative: to the left).
@@ -44,8 +48,8 @@ function tracksAt(idx, x, y, hx, hy) {
 function choose(tracks) {
 	if (!tracks.length) return NaN
 	const pair = tracks.sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, 2)
-	// "two tracks" more than a few metres apart are different lines side by side: keep to the near one
-	if (pair.length === 2 && Math.abs(pair[0] - pair[1]) > 7) return pair[0]
+	// (a pair can be well apart: at a station they pass either side of an island platform)
+	if (pair.length === 2 && Math.abs(pair[0] - pair[1]) > 13.5) return pair[0]
 	return Math.max(...pair)
 }
 
@@ -54,7 +58,7 @@ let before = 0, after = 0
 const report = {}
 for (const [sid, sh] of Object.entries(t.shapes)) {
 	const kind = sh.route ? kindOf(sh.route) : 'unassigned'
-	const idx = index[CLASS[kind] || 'any']
+	const idx = index[CLASS[kind] || 'any'], tun = under[CLASS[kind] || 'any']
 	const p = sh.p, n = p.length / 3
 	before += n
 	// samples: every original vertex, and points every STEP metres between them
@@ -75,29 +79,12 @@ for (const [sid, sh] of Object.entries(t.shapes)) {
 	let found = 0
 	for (let k = 0; k < N; k++) {
 		const a = S[Math.max(0, k - 1)], b = S[Math.min(N - 1, k + 1)]
-		// tunnels aren't in the map; whatever is near them on the surface is some other line
-		const c = !idx || S[k].z < -1.5 ? NaN : choose(tracksAt(idx, S[k].x, S[k].y, b.x - a.x, b.y - a.y))
+		// underground, follow the tunnel's tracks: whatever is near on the surface is some other line
+		const c = choose(tracksAt(S[k].z < -1.5 ? tun : idx, S[k].x, S[k].y, b.x - a.x, b.y - a.y))
 		o[k] = c
 		if (!Number.isNaN(c)) found++
 	}
-	// short gaps (a junction, a missing bit of track) carry on from their neighbours; long ones use the default
-	for (let k = 0; k < N; k++) {
-		if (!Number.isNaN(o[k])) continue
-		let j = k
-		while (j < N && Number.isNaN(o[j])) j++
-		const short = (j - k) * STEP < 120 && k > 0 && j < N
-		for (let q = k; q < j; q++) o[q] = short ? o[k - 1] + ((o[j] - o[k - 1]) * (q - k + 1)) / (j - k + 1) : DEFAULT
-		k = j - 1
-	}
-	// a median takes out momentary jumps to a neighbouring track; then nothing moves sideways faster than a turnout
-	const med = Float64Array.from(o, (_, k) => {
-		const w = Array.from(o.slice(Math.max(0, k - 4), Math.min(N, k + 5))).sort((a, b) => a - b)
-		return w[w.length >> 1]
-	})
-	const maxStep = STEP / 9
-	for (let k = 1; k < N; k++) med[k] = Math.max(med[k - 1] - maxStep, Math.min(med[k - 1] + maxStep, med[k]))
-	for (let k = N - 2; k >= 0; k--) med[k] = Math.max(med[k + 1] - maxStep, Math.min(med[k + 1] + maxStep, med[k]))
-	const sm = Float64Array.from(med, (_, k) => (med[Math.max(0, k - 1)] + med[k] + med[Math.min(N - 1, k + 1)]) / 3)
+	const sm = smoothOffsets(o, STEP, DEFAULT)
 	// keep the original vertices, plus samples wherever the offset can't be interpolated between them
 	const keep = S.map((s) => !!s.orig)
 	const stack = []

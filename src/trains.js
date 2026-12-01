@@ -20,9 +20,9 @@ export const PARAMS = {
 	Green: { a: 0.9, vmax: 17, dwell: 20 },
 	CR: { a: 0.55, vmax: 35, dwell: 45 },
 	// Single vehicles that aren't run to predictions: they follow their route shape from report to report (see
-	// placeSolo). `lateral` is how far right of the published path they keep, so the two directions pass each other.
-	Mattapan: { solo: true, vmax: 18, lateral: 2.0 },
-	Bus: { solo: true, vmax: 25, lateral: 1.7 },
+	// placeSolo). The trolley's shapes are in transit.json with the trains'; the buses' arrive later (loadBuses).
+	Mattapan: { solo: true, vmax: 18 },
+	Bus: { solo: true, vmax: 25 },
 }
 const ON_ROUTE = 45 // metres: a bus further than this from its route shape is treated as off it
 const PREDICTION_FIELDS = 'fields[prediction]=arrival_time,departure_time,stop_sequence,status,schedule_relationship,trip,stop,vehicle'
@@ -75,8 +75,9 @@ export class Trains {
 		this.stations = [...st.values()].map((e) => ({ ...e, x: e.x / e.n, y: e.y / e.n }))
 	}
 
-	// Route shapes for buses and the Mattapan trolley: fetched after the map is up, and only if buses are shown.
-	// Until they arrive (or if they can't be had) those vehicles simply move between their reported positions.
+	// Route shapes for the buses: fetched after the map is up, and only if buses are shown. Until they arrive
+	// (or if they can't be had) buses simply move between their reported positions. The shapes are already
+	// fitted to the streets, each on its own side of the road (tools/data/buses.mjs).
 	async loadBuses() {
 		if (this.busesLoading) return
 		this.busesLoading = true
@@ -85,21 +86,14 @@ export class Trains {
 			if (!res.ok) throw new Error(`HTTP ${res.status}`)
 			const b = await res.json()
 			for (const [id, s] of Object.entries(b.shapes)) {
-				const sh = new Shape(id, { route: s.route, dir: s.dir, p: undelta(s.d) }, PARAMS[kindOf(s.route)].lateral)
+				const sh = new Shape(id, { route: s.route, dir: s.dir, p: undelta(s.d) })
 				this.shapes.set(id, sh)
 				if (!this.byRoute.has(s.route)) this.byRoute.set(s.route, [])
 				this.byRoute.get(s.route).push(sh)
 			}
-			for (const [id, r] of Object.entries(b.routes)) {
-				this.routes[id] ??= r
-				// the trolley is drawn as a line on the map like the other rail routes
-				if (kindOf(id) === 'Mattapan') Object.assign(this.routes[id], { color: ROUTE_COLORS.Mattapan, patterns: Object.entries(b.shapes).filter(([, s]) => s.route === id && s.typ === 1).map(([shape, s]) => ({ typ: 1, dir: s.dir, shape })) })
-			}
-			Object.assign(this.stops, b.stops)
-			this.groupStations()
-			this.soloShapes = true
-			for (const rec of this.vehicles.values()) if (rec.solo) this.placeSolo(rec)
-			this.onRoutes?.()
+			for (const [id, r] of Object.entries(b.routes)) this.routes[id] ??= r
+			this.busShapes = true
+			for (const rec of this.vehicles.values()) if (rec.kind === 'Bus') this.placeSolo(rec)
 		} catch (e) {
 			console.warn('bus routes', e)
 			this.busesLoading = false
@@ -301,7 +295,7 @@ export class Trains {
 		rec.solo = true
 		rec.model = rec.kind === 'Bus' ? (SILVER_LINE[rec.route] ? 'SL' : 'Bus') : rec.kind
 		rec.off = !!b && (rec.x < b.X0 || rec.x > b.X1 || rec.y < b.Y0 || rec.y > b.Y1)
-		const shape = this.soloShapes ? this.pickShape(rec) : null
+		const shape = rec.kind !== 'Bus' || this.busShapes ? this.pickShape(rec) : null
 		const same = shape && rec.shape === shape && !rec.free
 		let r = shape && shape.snap(rec.x, rec.y, same ? rec.sDisp : undefined, 1500)
 		if (r && r.d > ON_ROUTE && same) r = shape.snap(rec.x, rec.y)

@@ -35,9 +35,11 @@ test('side streets meeting each other, bridges overhead and a road carrying on a
 
 test('the two sides of a divided road find each other', () => {
 	// eastbound to the south, westbound 10 m north of it: each has the other on its left
-	const blk = { lines: [line('primary', [[0, 0], [300, 0]]), line('primary', [[300, 10], [0, 10]]), line('primary', [[0, 200], [300, 200]])] }
+	const blk = { lines: [line('primary', [[0, 0], [300, 0]], 8), line('primary', [[300, 10], [0, 10]], 8), line('primary', [[0, 200], [300, 200]], 8), line('primary', [[0, 20], [300, 20]])] }
 	junctions(blk)
 	assert.deepEqual(Array.from(blk.median.get(0)), [5])
 	assert.deepEqual(Array.from(blk.median.get(1)), [5])
+	// a one-way street on its own, and a two-way street however close, are not
 	assert.equal(blk.median.has(2), false)
+	assert.equal(blk.median.has(3), false)
 })

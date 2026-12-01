@@ -1,11 +1,15 @@
 """Turn OpenFreeMap (OpenMapTiles schema) z14 tiles + MBTA data into Tiny MBTA's compact map format."""
-import pickle, math, struct, json, gzip, random, collections, sys
+import pickle, math, struct, json, gzip, random, collections, sys, os
 import numpy as np
 import shapely
 from shapely.geometry import box, Polygon, MultiPolygon, LineString, MultiLineString, Point
 from shapely.ops import unary_union, linemerge
 from shapely.strtree import STRtree
 import mapbox_earcut as earcut
+
+# Intermediate files are read and written in the working directory; finished data goes to the repo's public/.
+PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'public')
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 LAT0, LON0 = 42.3225, -71.065
 C = 40075016.686

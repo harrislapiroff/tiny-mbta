@@ -73,14 +73,17 @@ def lclass(cls, sub, service):
     return None
 
 groups = collections.defaultdict(list)
-for (cls, sub, br, layer, service, l) in LINES:
+ROADS = ('motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'busway')
+for (cls, sub, br, layer, service, ow, l) in LINES:
     lc = lclass(cls, sub, service)
     if lc is None: continue
+    if lc not in ROADS: ow = 0
     if br == 'tunnel':
-        if lc in ('rail', 'subway', 'light_rail'):
-            groups[(lc, 'tunnel', layer, service)].append(l)
+        # tunnels aren't drawn, but trains and buses need to know where they are
+        if lc in ('rail', 'subway', 'light_rail') or lc in ROADS:
+            groups[(lc, 'tunnel', layer, service, ow)].append(l)
         continue
-    groups[(lc, br or '', layer, service)].append(l)
+    groups[(lc, br or '', layer, service, ow)].append(l)
 
 wtree = STRtree(list(water.geoms) if hasattr(water, 'geoms') else [water])
 def over_water_frac(l):
@@ -91,20 +94,56 @@ def over_water_frac(l):
 
 lines_out = []   # (lclass, flags, LineString with z)
 tunnels = []     # (lclass, LineString)
+parts_all = []   # (lclass, brunnel, layer, service, oneway, LineString)
 for key, ls in groups.items():
-    lc, br, layer, service = key
-    merged = linemerge(MultiLineString(ls)) if len(ls) > 1 else ls[0]
-    parts = list(merged.geoms) if hasattr(merged, 'geoms') else [merged]
-    for l in parts:
+    lc, br, layer, service, ow = key
+    # one-way roads keep their direction when joined end to end
+    merged = (shapely.line_merge(MultiLineString(ls), directed=bool(ow)) if len(ls) > 1 else ls[0])
+    for l in (list(merged.geoms) if hasattr(merged, 'geoms') else [merged]):
+        parts_all.append((lc, br, layer, service, ow, l))
+
+# ---- bridge heights
+RAILS = ('rail', 'subway', 'light_rail')
+PATHS = ('footway', 'cycleway', 'path', 'steps')
+bridges = [k for k, p in enumerate(parts_all) if p[1] == 'bridge']
+height = {}
+for k in bridges:
+    lc, br, layer, service, ow, l = parts_all[k]
+    H = 6.0 + 1.5 * max(0, layer - 1)
+    if over_water_frac(l) > 0.3: H = 8.0 + min(l.length / 80, 28.0)
+    elif lc in RAILS: H = min(H, 11.0)
+    if lc in PATHS: H = min(H, 6.0)
+    height[k] = H
+# Spans that run side by side are one bridge: the two carriageways of a viaduct, or the tracks down the middle of a
+# road bridge. They share the height of the tallest, or the decks would sit at different levels.
+vehicular = [k for k in bridges if parts_all[k][0] not in PATHS and parts_all[k][5].length > 25]
+btree = STRtree([parts_all[k][5] for k in vehicular])
+parent = {k: k for k in vehicular}
+def find(k):
+    while parent[k] != k:
+        parent[k] = parent[parent[k]]; k = parent[k]
+    return k
+a_idx, b_idx = btree.query([parts_all[k][5] for k in vehicular], predicate='dwithin', distance=18)
+for ai, bi in zip(a_idx, b_idx):
+    if ai >= bi: continue
+    ka, kb = vehicular[ai], vehicular[bi]
+    la, lb = parts_all[ka][5], parts_all[kb][5]
+    if parts_all[ka][2] != parts_all[kb][2]: continue   # different levels of an interchange
+    short, long_ = (la, lb) if la.length < lb.length else (lb, la)
+    # alongside, not merely crossing or meeting end to end
+    if short.intersection(long_.buffer(18)).length < 0.6 * short.length: continue
+    parent[find(ka)] = find(kb)
+tall = collections.defaultdict(float)
+for k in vehicular: tall[find(k)] = max(tall[find(k)], height[k])
+for k in vehicular: height[k] = tall[find(k)]
+print('bridges', len(bridges), 'in', len(set(find(k) for k in vehicular)), 'groups')
+
+for k, (lc, br, layer, service, ow, l) in enumerate(parts_all):
         if br == 'tunnel':
             tunnels.append((lc, l)); continue
         if br == 'bridge':
             L = l.length
-            ow = over_water_frac(l)
-            H = 6.0 + 1.5 * max(0, layer - 1)
-            if ow > 0.3: H = 8.0 + min(L / 80, 28.0)
-            if lc in ('rail', 'subway', 'light_rail'): H = min(H, 11.0)
-            if lc in ('footway', 'cycleway', 'path', 'steps'): H = min(H, 6.0)
+            H = height[k]
             ramp = min(40.0, L / 3)
             coords = np.array(l.coords)
             d = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(coords, axis=0).T))])
@@ -120,6 +159,11 @@ for key, ls in groups.items():
             l = LineString([(x, y, 0.0) for x, y in l.coords])
             flags = 0
         if service in ('parking_aisle', 'driveway'): flags |= 4
+        if ow: flags |= 8
         lines_out.append((lc, flags, l))
 print('lines out', len(lines_out), 'tunnels', len(tunnels))
 pickle.dump((out_b, lines_out, tunnels), open('stage2.pkl', 'wb'))
+# The tunnels, which the map itself leaves out: tools/data/buses.mjs and tracks.mjs follow them underground.
+keep = [[lc, [[round(x, 1), round(y, 1)] for x, y in l.coords]] for (lc, l) in tunnels if (lc in ROADS or lc in RAILS) and lc != 'service' and MAPBOX.intersects(l)]
+json.dump(keep, open(os.path.join(HERE, 'tunnels.json'), 'w'), separators=(',', ':'))
+print('tunnels kept', len(keep))

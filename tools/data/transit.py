@@ -7,6 +7,7 @@ from process_common import *
 
 M = json.load(open('mbta.json'))
 out_b, lines_out, tunnels = pickle.load(open('stage2.pkl', 'rb'))
+tunnels = [(lc, l) for (lc, l) in tunnels if lc in ('rail', 'subway', 'light_rail')]  # (stage 2 keeps road tunnels too)
 
 def decode(s):
     pts = []; i = lat = lng = 0
@@ -123,6 +124,10 @@ for s in M['shapes']['data']:
     z = smooth_slope(zprofile(xy, prefer), d)
     inmap = (xy[:, 0] > bx0 - 3000) & (xy[:, 0] < bx1 + 3000) & (xy[:, 1] > by0 - 3000) & (xy[:, 1] < by1 + 3000)
     if not inmap.any(): continue
+    # commuter rail runs far beyond the model: keep only the stretch in and near it
+    ii = np.flatnonzero(inmap)
+    i0, i1 = max(0, ii[0] - 1), min(len(xy), ii[-1] + 2)
+    xy, z, d = xy[i0:i1], z[i0:i1], d[i0:i1]
     # simplify while keeping z: drop collinear points
     keep = [0]
     for i in range(1, len(xy) - 1):
@@ -146,8 +151,6 @@ print('stops', len(stops))
 R = {rid: {'name': r['attributes']['long_name'], 'short': r['attributes']['short_name'], 'color': '#' + r['attributes']['color'], 'type': r['attributes']['type'],
            'dest': r['attributes']['direction_destinations'], 'dirs': r['attributes']['direction_names'], 'patterns': pats.get(rid, [])} for rid, r in routes.items()}
 out = {'routes': R, 'shapes': shapes, 'stops': stops}
-json.dump(out, open('../tinymbta/public/transit.json', 'w'), separators=(',', ':'))
+json.dump(out, open(os.path.join(PUBLIC, 'transit.json'), 'w'), separators=(',', ':'))
 print('written', len(json.dumps(out)))
-# sample a test snapshot for offline development
-snap = {'vehicles': M['vehicles'], 'predictions': M['predictions'], 'at': M['snapAt']}
-json.dump(snap, open('../tinymbta/public/snapshot.json', 'w'), separators=(',', ':'))
+# (the offline snapshot is saved separately: tools/snapshot.mjs)

@@ -148,3 +148,34 @@ export class SegmentIndex {
 		return out.sort((p, q) => p.d - q.d)
 	}
 }
+
+/** The tunnels stage2.py set aside (the map itself leaves them out): [[class, [[x, y], …]], …] */
+export function tunnelLines(file = new URL('./tunnels.json', import.meta.url)) {
+	return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+/**
+ * Tidy a run of sideways offsets sampled every `step` metres (NaN where nothing was found).
+ * Short gaps carry on from their neighbours and long ones take `fallback`; a median removes momentary jumps
+ * to a neighbouring track or lane; then nothing moves sideways faster than 1 in `slope`.
+ */
+export function smoothOffsets(o, step, fallback, slope = 9) {
+	const N = o.length
+	o = Float64Array.from(o)
+	for (let k = 0; k < N; k++) {
+		if (!Number.isNaN(o[k])) continue
+		let j = k
+		while (j < N && Number.isNaN(o[j])) j++
+		const short = (j - k) * step < 120 && k > 0 && j < N
+		for (let q = k; q < j; q++) o[q] = short ? o[k - 1] + ((o[j] - o[k - 1]) * (q - k + 1)) / (j - k + 1) : fallback
+		k = j - 1
+	}
+	const med = Float64Array.from(o, (_, k) => {
+		const w = Array.from(o.slice(Math.max(0, k - 4), Math.min(N, k + 5))).sort((a, b) => a - b)
+		return w[w.length >> 1]
+	})
+	const max = step / slope
+	for (let k = 1; k < N; k++) med[k] = Math.max(med[k - 1] - max, Math.min(med[k - 1] + max, med[k]))
+	for (let k = N - 2; k >= 0; k--) med[k] = Math.max(med[k + 1] - max, Math.min(med[k + 1] + max, med[k]))
+	return Float64Array.from(med, (_, k) => (med[Math.max(0, k - 1)] + med[k] + med[Math.min(N - 1, k + 1)]) / 3)
+}

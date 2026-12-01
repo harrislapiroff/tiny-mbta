@@ -1,2 +1,4 @@
 node_modules/
 dist/
+.mapbuild/
+__pycache__/
