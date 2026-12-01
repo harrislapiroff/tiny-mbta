@@ -501,6 +501,7 @@ function parseRegion(u8) {
 // junction its markings stop, xw: whether it gets a stop line and a crosswalk there }.
 // The map's road lines are split at junctions, so roads that meet share a vertex.
 const FAR = 1e6
+const CROSSING_PATHS = ['footway', 'path', 'cycleway']
 function junctions(blk) {
 	if (blk.junc) return blk.junc
 	const out = (blk.junc = new Map())
@@ -596,6 +597,55 @@ function junctions(blk) {
 				}
 			}
 	}
+	// Crosswalks. The map has no crossing tags, but it has the footpaths, and where a footpath crosses a road is
+	// a crossing. (A pavement running along the road meets it at a shallow angle, if at all, and doesn't count.)
+	const crossPts = [] // [road line, x, y]
+	const seenX = new Set()
+	blk.lines.forEach((ln, lf) => {
+		if (!CROSSING_PATHS.includes(LINE_CLASSES[ln.cls])) return
+		const f = ln.pts, nf = f.length / 3
+		for (let kf = 0; kf < nf - 1; kf++) {
+			const fx = f[kf * 3], fy = f[kf * 3 + 1], fdx = f[kf * 3 + 3] - fx, fdy = f[kf * 3 + 4] - fy, fl = Math.hypot(fdx, fdy)
+			if (fl < 0.05) continue
+			for (let i = Math.floor(Math.min(fx, fx + fdx) / CELL); i <= Math.floor(Math.max(fx, fx + fdx) / CELL); i++)
+				for (let j = Math.floor(Math.min(fy, fy + fdy) / CELL); j <= Math.floor(Math.max(fy, fy + fdy) / CELL); j++) {
+					const cand = grid.get(i * 4096 + j) || []
+					for (let c = 0; c < cand.length; c += 2) {
+						const l = cand[c], k = cand[c + 1], road = blk.lines[l]
+						if ((road.flags & BRIDGE) !== (ln.flags & BRIDGE)) continue
+						const id = `${lf},${kf},${l},${k}`
+						if (seenX.has(id)) continue
+						seenX.add(id)
+						const p = road.pts, ax = p[k * 3], ay = p[k * 3 + 1], adx = p[k * 3 + 3] - ax, ady = p[k * 3 + 4] - ay, al = Math.hypot(adx, ady)
+						const den = adx * fdy - ady * fdx
+						if (al < 0.05 || Math.abs(den) / (al * fl) < 0.57) continue
+						const t = ((fx - ax) * fdy - (fy - ay) * fdx) / den, u = ((fx - ax) * ady - (fy - ay) * adx) / den
+						if (t < 0 || t > 1 || u < 0 || u > 1) continue
+						const za = p[k * 3 + 2] + (p[k * 3 + 5] - p[k * 3 + 2]) * t
+						if (Math.abs(za - (f[kf * 3 + 2] + (f[kf * 3 + 5] - f[kf * 3 + 2]) * u)) > 1) continue
+						// at an existing vertex if there is one within reach, else a new one
+						const end = t * al < 0.5 ? k : (1 - t) * al < 0.5 ? k + 1 : -1
+						const x = end >= 0 ? p[end * 3] : Math.round((ax + adx * t) * 4) / 4, y = end >= 0 ? p[end * 3 + 1] : Math.round((ay + ady * t) * 4) / 4
+						if (end < 0) put(l, k, t, x, y, za)
+						crossPts.push([l, x, y])
+					}
+				}
+		}
+	})
+	const nearX = new Map()
+	for (const [, x, y] of crossPts) {
+		const c = Math.floor(x / 60) * 4096 + Math.floor(y / 60)
+		if (!nearX.has(c)) nearX.set(c, [])
+		nearX.get(c).push(x, y)
+	}
+	const crossingNear = (x, y) => {
+		for (let i = -1; i <= 1; i++)
+			for (let j = -1; j <= 1; j++) {
+				const a = nearX.get((Math.floor(x / 60) + i) * 4096 + Math.floor(y / 60) + j)
+				if (a) for (let q = 0; q < a.length; q += 2) if (Math.hypot(a[q] - x, a[q + 1] - y) < 60) return true
+			}
+		return false
+	}
 	for (const [l, list] of inserts) {
 		const old = blk.lines[l].pts, n = old.length / 3
 		list.sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -668,6 +718,20 @@ function junctions(blk) {
 		med.set(l, m)
 		me.divided = true
 	})
+	// each mapped crossing: the road's lines stop either side of it, with a stop line, and a zebra across it
+	// (the shader centres the zebra 2.7 m past where the lines stop)
+	blk.crossings = 0
+	for (const [l, x, y] of crossPts) {
+		const me = info[l]
+		let best = -1
+		for (let k = 0; k < me.n; k++) if (Math.abs(me.pts[k * 3] - x) < 0.13 && Math.abs(me.pts[k * 3 + 1] - y) < 0.13) best = k
+		if (best < 0 || me.motorway) continue
+		if (!out.has(l)) out.set(l, [])
+		// footpaths are often mapped in several pieces: one crossing per spot
+		if (out.get(l).some((j) => j.real && Math.abs(j.d - me.D[best]) < 5)) continue
+		out.get(l).push({ d: me.D[best], sb: 2.7, xw: true, real: true })
+		blk.crossings++
+	}
 	for (const list of at.values()) {
 		if (list.length < 4) continue
 		// every arm leaving this point: a unit direction and the road it belongs to
@@ -695,10 +759,11 @@ function junctions(blk) {
 			}
 			if (!cross) continue
 			// a stop line and crosswalk where the road met is a through street; side streets only break the lines
-			const xw = cross.hw >= 5 && !me.motorway && !cross.motorway
+			// ... and only where no crossings are mapped nearby. Where they are, they say where the crosswalks are.
+			const xw = cross.hw >= 5 && !me.motorway && !cross.motorway && !crossingNear(me.pts[k * 3], me.pts[k * 3 + 1])
 			if (!xw && me.hw < 5) continue
 			if (!out.has(l)) out.set(l, [])
-			out.get(l).push({ d: me.D[k], sb: cross.hw + (xw ? 4.4 : 1.0), xw })
+			out.get(l).push({ d: me.D[k], sb: cross.hw + (xw ? 4.4 : 1.0), xw, real: false })
 		}
 	}
 	return out
@@ -791,22 +856,29 @@ function mesh(key, lod) {
 		// above roads), or which one shows would change from pixel to pixel.
 		const lift = bridge ? 0.02 + (l % 16) * 0.004 + (st[4] === 1 ? 0.1 : 0) : 0
 		const J = lod > 0 ? junc.get(l) : null
+		// slip roads, the pieces of a rotary: too short to carry lane lines that mean anything
+		let total = 0
+		for (let k = 0; k < n - 1; k++) total += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1])
+		const noLines = total < 40
 		const M = lod > 0 ? blk.median.get(l) : null
 		let d = 0
 		for (let k = 0; k < n - 1; k++) {
 			const a = pts[k], b = pts[k + 1]
 			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
 			// bridges join with butt ends inside a chain (round caps would poke out on slopes)
-			let caps = bridge ? (k === 0 ? 1 : 0) + (k === n - 2 ? 2 : 0) : 3
+			let caps = bridge ? 0 : 3
+			if (noLines) caps += 16
 			// markings run from clear of the junction behind this segment to short of the one ahead
-			let from = -FAR, to = FAR, xFrom = false, xTo = false
+			let from = -FAR, to = FAR, xFrom = false, xTo = false, rFrom = false, rTo = false
 			if (J)
 				for (const j of J) {
-					if (j.d <= d + 0.01 && j.d + j.sb > from) (from = j.d + j.sb), (xFrom = j.xw)
-					if (j.d >= d + len - 0.01 && j.d - j.sb < to) (to = j.d - j.sb), (xTo = j.xw)
+					if (j.d <= d + 0.01 && j.d + j.sb > from) (from = j.d + j.sb), (xFrom = j.xw), (rFrom = j.real)
+					if (j.d >= d + len - 0.01 && j.d - j.sb < to) (to = j.d - j.sb), (xTo = j.xw), (rTo = j.real)
 				}
 			// (two junctions too close together for both crosswalks get neither)
-			if (to > from - 2) caps += (xFrom ? 4 : 0) + (xTo ? 8 : 0)
+			// (a real, mapped crossing is always drawn)
+			const room = to > from - 2
+			caps += (xFrom && (room || rFrom) ? 4 : 0) + (xTo && (room || rTo) ? 8 : 0)
 			const c = cellOf((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
 			let arr = byCell.get(c)
 			if (!arr) byCell.set(c, (arr = []))

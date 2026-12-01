@@ -148,7 +148,13 @@ void main() {
 	float h = w * 0.5 + 1.0 / max(uPpm, 1e-3);
 	float t = aCorner.x < 0.5 ? -h : len + h;
 	vec3 base = aCorner.x < 0.5 ? iA : iB;
-	vec3 p = base + vec3(dir * (aCorner.x < 0.5 ? -h : h) + nrm * aCorner.y * h, uMode == 1 && base.z > 0.05 ? 0.12 : 0.0);
+	// The quad overhangs both ends by h (room for caps and antialiasing). On a bridge the overhang must carry on up
+	// or down the slope: left level, it flattens the whole segment, and since the casing overhangs further than
+	// the fill, steep ramps came out as bars of casing showing through the roadway.
+	bool bridge = (vFlags & 1) == 1;
+	float along = aCorner.x < 0.5 ? -h : h;
+	float rise = bridge && len > 1e-3 ? along * (iB.z - iA.z) / len : 0.0;
+	vec3 p = base + vec3(dir * along + nrm * aCorner.y * h, rise + (uMode == 1 && bridge ? 0.12 : 0.0));
 	vSeg = vec4(aCorner.y * h, t, len, w * 0.5);
 	vD = iD0 + t;
 	vec3 pr = p + uBlock;
@@ -188,6 +194,7 @@ void main() {
 			int mark = int(uMark[vCls]);
 			const float LW = 0.09;                                      // half the width of a painted line
 			float open = step(vJ.x, vD) * step(vD, vJ.y);              // not inside a junction
+			if ((vCaps & 16) != 0) open = 0.0;                         // too short a piece of road to stripe
 			float dash = band(fract(vD / 9.0) * 9.0, 0.5, 3.5, aa);    // 3 m of line, 6 m of gap
 			float white = 0.0, yellow = 0.0;
 			// One-way roads run A to B. A yellow line down the left edge, or along the median if this is one side
@@ -199,7 +206,8 @@ void main() {
 				float q = vJ.z < 0.0 ? -s : s;
 				float ym = vJ.z != 0.0 ? min(abs(vJ.z) - 0.3, hw - 0.5) : hw - 0.5;
 				float rel = ym - q;
-				yellow = band(rel, -LW, LW, aa);
+				// (the yellow line is for divided roads and highways; an ordinary one-way street just has lanes)
+				yellow = band(rel, -LW, LW, aa) * (vJ.z != 0.0 || mark == 4 ? 1.0 : 0.0);
 				float lane = 3.4;
 				float k = floor(rel / lane + 0.5);
 				float room = ym + hw - (mark == 4 ? 0.9 : 2.6);          // (streets keep a parking lane at the kerb)
