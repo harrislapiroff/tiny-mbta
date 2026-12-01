@@ -1,6 +1,7 @@
 // The panel: home, attribution and train pages, with a small 3D preview of the selected train.
 import { transitCar, coach, cabCar, locomotive } from './models.js'
 import { SUN } from './config.js'
+import { PARAMS } from './trains.js'
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -10,6 +11,7 @@ const OCC = {
 	EMPTY: 'Empty', MANY_SEATS_AVAILABLE: 'Many seats', FEW_SEATS_AVAILABLE: 'Few seats', STANDING_ROOM_ONLY: 'Standing room',
 	CRUSHED_STANDING_ROOM_ONLY: 'Very crowded', FULL: 'Full', NOT_ACCEPTING_PASSENGERS: 'Not boarding',
 }
+const CHIP_NAME = { Red: 'Red', Orange: 'Orange', Blue: 'Blue', Green: 'Green', CR: 'Commuter Rail' }
 const LINE_NAME = { Red: 'Red Line', Orange: 'Orange Line', Blue: 'Blue Line', Green: 'Green Line' }
 const FLEET = { Red: 'Red Line car', Orange: 'CRRC Orange Line car', Blue: 'Siemens Blue Line car', Green: 'Light rail vehicles', CR: 'Bi-level coaches' }
 
@@ -24,6 +26,18 @@ export class UI {
 		$('panel-follow').onclick = () => this.setFollow(!this.following)
 		$('panel-toggle').onclick = () => this.collapse(!this.hud.classList.contains('collapsed'))
 		$('panel-close').onclick = () => this.collapse(true)
+		// one chip per line: a live count, and a button that visits that line's trains in turn
+		this.chips = {}
+		for (const [kind, name] of Object.entries(CHIP_NAME)) {
+			const b = document.createElement('button')
+			b.type = 'button'
+			b.className = 'chip'
+			b.disabled = true
+			b.innerHTML = `<i style="background:${trains.colors[kind]}"></i>${name} <b>0</b>`
+			b.onclick = () => this.visit(kind)
+			$('counts').append(b)
+			this.chips[kind] = { b, n: b.querySelector('b'), name, count: -1 }
+		}
 		trains.listeners.add(() => this.refresh())
 		this.preview = new Preview($('train-preview'))
 		setInterval(() => this.refresh(true), 1000)
@@ -37,9 +51,18 @@ export class UI {
 		this.hud.dataset.view = page
 		for (const p of ['home', 'attribution', 'train']) $(`${p}-page`).inert = p !== page
 	}
+	// Select the next train of a line (in a stable order), so repeated presses tour the whole line.
+	visit(kind) {
+		const T = this.trains
+		const ids = [...T.vehicles.values()].filter((r) => r.kind === kind && r.missing < 3 && r.shape && !r.off).map((r) => r.id).sort()
+		if (!ids.length) return
+		T.select(ids[(ids.indexOf(T.selected) + 1) % ids.length])
+		this.setFollow(true)
+	}
 	setFollow(on) {
 		this.following = on
 		$('panel-follow').setAttribute('aria-pressed', on ? 'true' : 'false')
+		$('panel-follow').title = on ? 'Stop following' : 'Follow'
 		const T = this.trains
 		if (on) {
 			this.view.follow = () => {
@@ -63,11 +86,18 @@ export class UI {
 		// home: live counts
 		const counts = { Red: 0, Orange: 0, Blue: 0, Green: 0, CR: 0 }
 		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined) counts[r.kind]++
-		$('counts').innerHTML = Object.entries(counts)
-			.map(([k, n]) => `<span class="chip"><i style="background:${T.colors[k]}"></i>${k === 'CR' ? 'Commuter Rail' : k} <b>${n}</b></span>`)
-			.join('')
+		for (const [k, n] of Object.entries(counts)) {
+			const c = this.chips[k]
+			if (c.count === n) continue
+			c.count = n
+			c.n.textContent = n
+			c.b.disabled = !n
+			c.b.title = n ? `Show a ${c.name === 'Commuter Rail' ? c.name : c.name + ' Line'} train` : ''
+		}
 		const st = T.status
-		$('feed').textContent = st.snapshot ? 'Showing a saved snapshot' : st.ok ? `Live · updated ${ago(st.last)}` : st.error ? `Reconnecting… (${st.error})` : 'Connecting…'
+		// "live" only while reports keep arriving
+		const stale = st.ok && !st.snapshot && Date.now() - st.last > 45000
+		$('feed').textContent = st.snapshot ? 'Showing a saved snapshot' : stale ? `Paused · updated ${ago(st.last)}` : st.ok ? `Live · updated ${ago(st.last)}` : st.error ? `Reconnecting… (${st.error})` : 'Connecting…'
 		$('feed').classList.toggle('bad', !st.ok && !!st.error)
 
 		const rec = T.vehicles.get(T.selected)
@@ -108,11 +138,12 @@ export class UI {
 					.join('')
 			: `<li class="none">No predictions right now</li>`
 		// details
-		const mph = Math.round((rec.vDisp || 0) * 2.23694)
+		// the speed the train reported if it gave one; otherwise the drawn speed, which can briefly overshoot while catching up
+		const mph = Math.round((rec.speed ?? Math.min(rec.vDisp || 0, PARAMS[rec.kind].vmax)) * 2.23694)
 		const cars = rec.carriages.map((c) => c.label).filter(Boolean)
 		const occ = rec.carriages.map((c) => c.occupancy_status).find((o) => o && o !== 'NO_DATA_AVAILABLE') || rec.occupancy
 		const rows = [
-			['Train', rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? `${rec.tripName ? 'Train ' + rec.tripName : ''}${rec.label ? ` · ${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}` : ''}` : `Car ${rec.label}`],
+			['Train', rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? [rec.tripName && `Train ${rec.tripName}`, rec.label && `${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}`].filter(Boolean).join(' · ') || '—' : rec.label ? `Car ${rec.label}` : '—'],
 			['Cars', cars.length ? ((cars.length > 4 || rec.kind === 'Green') && !isCR ? `${cars.length} · ${cars.join(' ')}` : `${cars.length}`) : '—'],
 			['Equipment', FLEET[rec.kind]],
 			['Speed', rec.status === 'STOPPED_AT' || mph < 1 ? 'Stopped' : `${mph} mph`],
@@ -157,6 +188,8 @@ void main(){ vec3 n = normalize(vN); float d = max(dot(n, uL), 0.0); o = vec4(vC
 		gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs))
 		gl.linkProgram(p)
 		this.p = p
+		this.uM = gl.getUniformLocation(p, 'uM')
+		this.uL = gl.getUniformLocation(p, 'uL')
 		this.loop = this.loop.bind(this)
 	}
 	set(kind, color, model) {
@@ -234,10 +267,10 @@ void main(){ vec3 n = normalize(vN); float d = max(dot(n, uL), 0.0); o = vec4(vC
 			R[0][2] * sx, R[1][2] * sy, R[2][2], 0,
 			-zc * R[0][2] * sx, -zc * R[1][2] * sy - 0.06, -zc * R[2][2], 1,
 		])
-		gl.uniformMatrix4fv(gl.getUniformLocation(this.p, 'uM'), false, M)
+		gl.uniformMatrix4fv(this.uM, false, M)
 		const L = [SUN[0] * ca + SUN[1] * sa, 0.5, 0.75]
 		const l = Math.hypot(...L)
-		gl.uniform3f(gl.getUniformLocation(this.p, 'uL'), L[0] / l, L[1] / l, L[2] / l)
+		gl.uniform3f(this.uL, L[0] / l, L[1] / l, L[2] / l)
 		gl.bindVertexArray(this.mesh.vao)
 		gl.cullFace(gl.BACK)
 		gl.frontFace(gl.CCW)

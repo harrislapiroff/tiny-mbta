@@ -1,10 +1,12 @@
 {
   "name": "tiny-mbta",
   "version": "1.0.0",
-  "description": "A tiny, live Boston: every MBTA subway and commuter rail train in a 2.5D model of the city.",
+  "description": "A tiny, live Boston: every MBTA subway, Green Line and commuter rail train in a 2.5D model of the city.",
   "scripts": {
+    "dev": "node tools/build.mjs --serve",
     "build": "node tools/build.mjs",
-    "dev": "node tools/build.mjs --dev && cd dist && python3 -m http.server 8080"
+    "preview": "node tools/build.mjs && cd dist && python3 -m http.server 8080",
+    "test": "node --test"
   },
   "license": "ISC",
   "devDependencies": {
@@ -15,5 +17,8 @@
     "earcut": "^3.2.4"
   },
   "private": true,
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
 }

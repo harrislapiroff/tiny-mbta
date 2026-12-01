@@ -4,7 +4,7 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 
 - **Live trains** from the [MBTA V3 API](https://www.mbta.com/developers/v3-api), polled every 10 s (predictions every ~20 s). Between updates each train is moved along its track with an acceleration/cruise/braking profile that reaches each stop at the MBTA's own predicted arrival time, and dwells until the predicted departure.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
-- **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred.
+- **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
 - **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
 
 ## Running it
@@ -13,14 +13,31 @@ It's a static site. Build it, then serve `dist/` from anywhere (GitHub Pages, Ne
 
 ```sh
 npm install
-node tools/build.mjs          # production build into dist/
-node tools/build.mjs --dev    # unminified, with source maps and the offline snapshot
-cd dist && python3 -m http.server 8080
+npm run dev        # dev build, rebuilt on change, served at http://localhost:8080
+npm run build      # production build into dist/
+npm run preview    # production build, served at http://localhost:8080
+npm test           # unit tests for the track, motion and sun maths
 ```
 
-`?snapshot=1` (dev builds) replays a saved feed so it works without network access.
+Pushes to `main` are tested, built and deployed to GitHub Pages by `.github/workflows/pages.yml`; pull requests are tested and built only.
 
-The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open). Without an API key the MBTA allows 20 requests per minute per IP; the app uses about 9. If you expect many viewers behind one IP (an office, a kiosk), add an API key in `src/trains.js`.
+### The MBTA feed
+
+The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open): vehicles every 10 s, and predictions about every 20 s in batches of 60 trips. Without an API key the MBTA allows 20 requests per minute per IP, which one viewer stays under but several viewers behind one IP (an office, a kiosk) may not. To use a [key](https://api-v3.mbta.com/register), set `MBTA_API_KEY` when building (`MBTA_API_KEY=… npm run build`, or a repository variable of that name for the Pages workflow). The key ends up in the public bundle, so use one made for this site.
+
+### URL options
+
+| URL | Effect |
+| --- | --- |
+| `#lat,lon,zoom` | Opens at that view. The address bar keeps this up to date, so any view can be shared by copying the URL. |
+| `?sky=day`, `?sky=dusk`, `?sky=night` | Fixes the time of day. |
+| `?snapshot=1` | Dev builds only: replays a saved feed (`public/snapshot.json`), so it works without network access. |
+| `?clean` | Hides the panel and zoom buttons, for screenshots. |
+| `?shadows=0` | Turns off building shadows. |
+
+### Keys
+
+Arrow keys pan, `+` and `−` zoom, `0` returns to downtown, `Esc` deselects the train. The line chips in the panel step through that line's trains.
 
 ## How it works
 
@@ -31,7 +48,7 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 
 ### Rebuilding the map data
 
-The scripts expect the OpenFreeMap tiles and an MBTA API snapshot in the working directory (see the top of `tools/data/process.py` and `transit.py`):
+The scripts need Python 3 with `numpy`, `shapely`, `mapbox-vector-tile` and `mapbox-earcut`. They expect the OpenFreeMap tiles and an MBTA API snapshot in the working directory (see the top of `tools/data/process.py` and `transit.py`):
 
 ```sh
 python3 tools/data/dec_tiles.py   # decode tiles.bin.gz -> tiles.pkl

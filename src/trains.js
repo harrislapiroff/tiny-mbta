@@ -1,119 +1,19 @@
 // Live MBTA trains: feed, track snapping, extrapolated motion and rendering.
 import { program, buffer } from './gl.js'
-import { S, Cc, SUN, project } from './config.js'
+import { S, Cc, SUN, project, ROUTE_COLORS, kindOf } from './config.js'
+import { Shape, profile, profileAt } from './motion.js'
 import { transitCar, coach, cabCar, locomotive, CAR } from './models.js'
 import { DEPTH_MIN, DEPTH_MAX } from './map.js'
 
 const API = 'https://api-v3.mbta.com'
+// Optional MBTA API key, baked in at build time (MBTA_API_KEY=… npm run build). It raises the rate limit from
+// 20 to 1000 requests a minute; like anything in a static site it is public, so use a key made for this purpose.
+const API_KEY = typeof __MBTA_API_KEY__ === 'string' ? __MBTA_API_KEY__ : ''
+const VEHICLE_POLL_MS = 10000, PREDICTION_POLL_MS = 18000, HIDDEN_POLL_MS = 30000, REQUEST_TIMEOUT_MS = 12000
 const DMID = (DEPTH_MIN + DEPTH_MAX) / 2, DHALF = (DEPTH_MAX - DEPTH_MIN) / 2
-export const kindOf = (route) => (route?.startsWith('CR-') ? 'CR' : route?.startsWith('Green-') ? 'Green' : route)
 
-// ------------------------------------------------------------------ shapes
-class Shape {
-	constructor(id, s) {
-		this.id = id
-		this.route = s.route
-		this.dir = s.dir
-		const p = s.p, n = p.length / 3
-		this.X = new Float64Array(n)
-		this.Y = new Float64Array(n)
-		this.Z = new Float64Array(n)
-		this.D = new Float64Array(n)
-		for (let i = 0; i < n; i++) {
-			this.X[i] = p[i * 3]
-			this.Y[i] = p[i * 3 + 1]
-			this.Z[i] = p[i * 3 + 2]
-			if (i) this.D[i] = this.D[i - 1] + Math.hypot(this.X[i] - this.X[i - 1], this.Y[i] - this.Y[i - 1])
-		}
-		this.len = this.D[n - 1]
-		this.n = n
-		this.stopS = new Map()
-	}
-	seg(s) {
-		const D = this.D
-		if (s <= 0) return 0
-		if (s >= this.len) return this.n - 2
-		let a = 0, b = this.n - 1
-		while (b - a > 1) {
-			const m = (a + b) >> 1
-			if (D[m] <= s) a = m
-			else b = m
-		}
-		return a
-	}
-	at(s) {
-		const i = this.seg(s)
-		const L = this.D[i + 1] - this.D[i] || 1
-		const t = Math.max(0, Math.min(1, (s - this.D[i]) / L))
-		const dx = this.X[i + 1] - this.X[i], dy = this.Y[i + 1] - this.Y[i]
-		return [this.X[i] + dx * t, this.Y[i] + dy * t, this.Z[i] + (this.Z[i + 1] - this.Z[i]) * t, Math.atan2(dy, dx)]
-	}
-	// heading averaged over a car length, so cars don't kink on dense vertices
-	pose(s, len) {
-		const a = this.at(s + len / 2), b = this.at(s - len / 2)
-		const m = this.at(s)
-		const h = Math.atan2(a[1] - b[1], a[0] - b[0])
-		return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, m[2], h, Math.atan2(a[2] - b[2], len)]
-	}
-	snap(x, y, hint, window = Infinity) {
-		let best = Infinity, bs = 0
-		for (let i = 0; i < this.n - 1; i++) {
-			const D0 = this.D[i]
-			if (hint !== undefined && (D0 < hint - window || D0 > hint + window)) continue
-			const ax = this.X[i], ay = this.Y[i], dx = this.X[i + 1] - ax, dy = this.Y[i + 1] - ay
-			const L2 = dx * dx + dy * dy || 1
-			const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2))
-			const px = ax + dx * t, py = ay + dy * t
-			const d = Math.hypot(x - px, y - py)
-			if (d < best) {
-				best = d
-				bs = D0 + t * Math.sqrt(L2)
-			}
-		}
-		return { s: bs, d: best }
-	}
-}
-
-// ------------------------------------------------------------------ motion
-// Distance covered after t seconds of a run from rest to rest (or from speed v0) taking T seconds over D metres.
-function profile(D, T, v0, a, vmax) {
-	if (T <= 0.5) return { D, T: Math.max(T, 0.5), v0, vc: D / Math.max(T, 0.5), a: 0, lin: true }
-	// find cruise speed vc such that the run covers D in T: accelerate (or brake) from v0 to vc, cruise, brake to 0.
-	const dist = (vc) => {
-		const t1 = Math.abs(vc - v0) / a, t3 = vc / a
-		if (t1 + t3 > T) return -1
-		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + (vc / 2) * t3
-	}
-	let lo = 0, hi = Math.max(vmax * 1.6, v0)
-	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, vc: D / T, a, lin: true }
-	for (let k = 0; k < 40; k++) {
-		const m = (lo + hi) / 2
-		const d = dist(m)
-		if (d < 0 || d > D) hi = m
-		else lo = m
-	}
-	const vc = lo
-	if (dist(vc) < 0) return { D, T, v0, vc: D / T, a, lin: true }
-	return { D, T, v0, vc, a, t1: Math.abs(vc - v0) / a, t3: vc / a }
-}
-function profileAt(p, t) {
-	if (t <= 0) return [0, p.v0]
-	if (t >= p.T) return [p.D, 0]
-	if (p.lin) return [(p.D * t) / p.T, p.D / p.T]
-	const { v0, vc, a, t1, t3, T } = p
-	const s1 = ((v0 + vc) / 2) * t1
-	if (t < t1) {
-		const acc = vc > v0 ? a : -a
-		return [v0 * t + 0.5 * acc * t * t, v0 + acc * t]
-	}
-	if (t < T - t3) return [s1 + vc * (t - t1), vc]
-	const tc = T - t3
-	const s2 = s1 + vc * (tc - t1)
-	const u = t - tc
-	return [Math.min(p.D, s2 + vc * u - 0.5 * a * u * u), vc - a * u]
-}
-
-const PARAMS = {
+// Per line: acceleration (m/s²), top speed (m/s) and a typical station dwell (s).
+export const PARAMS = {
 	Red: { a: 1.0, vmax: 24, dwell: 25 },
 	Orange: { a: 1.0, vmax: 24, dwell: 25 },
 	Blue: { a: 1.0, vmax: 22, dwell: 22 },
@@ -156,7 +56,6 @@ export class Trains {
 			if (s.vt === 2) e.cr = true
 		}
 		this.stations = [...st.values()].map((e) => ({ ...e, x: e.x / e.n, y: e.y / e.n }))
-		// which routes serve each station (for label colours)
 		this.initGL()
 	}
 
@@ -174,9 +73,17 @@ export class Trains {
 			return
 		}
 		this.pollVehicles()
+		// a background tab polls slowly; catch up as soon as it is looked at again
+		document.addEventListener('visibilitychange', () => {
+			if (!document.hidden && !this.polling && Date.now() - (this.lastPoll || 0) > VEHICLE_POLL_MS) this.pollVehicles()
+		})
 	}
 	async get(path) {
-		const r = await fetch(API + path)
+		const url = API + path + (API_KEY ? `&api_key=${encodeURIComponent(API_KEY)}` : '')
+		// a request that never settles would otherwise stop the polling loop for good
+		const r = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch((e) => {
+			throw new Error(e.name === 'TimeoutError' ? 'timed out' : navigator.onLine === false ? 'offline' : 'network error')
+		})
 		if (r.status === 429) throw Object.assign(new Error('rate limited'), { retry: 30 })
 		if (!r.ok) throw new Error(`HTTP ${r.status}`)
 		return r.json()
@@ -192,7 +99,9 @@ export class Trains {
 	}
 	async pollVehicles() {
 		clearTimeout(this.vt)
-		let wait = 10000
+		this.polling = true
+		this.lastPoll = Date.now()
+		let wait = VEHICLE_POLL_MS
 		try {
 			const fields =
 				'fields[vehicle]=bearing,carriages,current_status,current_stop_sequence,direction_id,label,latitude,longitude,speed,updated_at,occupancy_status,revenue,trip,stop,route&fields[trip]=headsign,name,direction_id,shape,route_pattern'
@@ -201,7 +110,7 @@ export class Trains {
 			this.ingestVehicles(j)
 			this.status = { ok: true, last: Date.now() }
 			const now = Date.now()
-			if (!this.lastPred || now - this.lastPred > 18000) {
+			if (!this.lastPred || now - this.lastPred > PREDICTION_POLL_MS) {
 				this.lastPred = now
 				this.pollPredictions()
 			}
@@ -209,8 +118,10 @@ export class Trains {
 			console.warn('vehicles', e)
 			this.status = { ...this.status, ok: false, error: String(e.message || e) }
 			wait = (e.retry || 15) * 1000
+			this.emit()
 		}
-		if (document.hidden) wait = Math.max(wait, 30000)
+		this.polling = false
+		if (document.hidden) wait = Math.max(wait, HIDDEN_POLL_MS)
 		this.vt = setTimeout(() => this.pollVehicles(), wait)
 	}
 	async pollPredictions() {
@@ -248,6 +159,8 @@ export class Trains {
 			const [x, y] = project(a.longitude, a.latitude)
 			const tObs = Date.parse(a.updated_at) || now
 			const tripId = rel.trip?.data?.id
+			// a train starting a new trip must not keep running to the old trip's predictions
+			if (rec.tripId !== tripId) rec.preds = null
 			Object.assign(rec, {
 				route, kind, dir: a.direction_id, label: a.label, carriages: a.carriages || [], status: a.current_status,
 				stopId: rel.stop?.data?.id, seq: a.current_stop_sequence, updated: tObs, x, y, bearing: a.bearing,
@@ -509,7 +422,7 @@ void main(){
 		const FS = `#version 300 es
 precision highp float;
 in vec3 vN; in vec3 vCol; in float vEmit; in float vAlpha; in float vHi; in float vGhost; in float vZ;
-uniform vec3 uTint; uniform float uNight; uniform vec3 uGhost;
+uniform vec3 uTint; uniform float uNight;
 out vec4 o;
 const vec3 SUN = vec3(${SUN.map((x) => x.toFixed(5)).join(',')});
 void main(){
@@ -521,7 +434,6 @@ void main(){
 	c = mix(c, c * 0.65 + vec3(1.0, 0.92, 0.55) * 0.35, vHi * 0.6);
 	if (vGhost > 0.5) {
 		// seen through the city: flat, bright and see-through, with the line colour showing
-		float l = dot(vCol, vec3(0.3, 0.5, 0.2));
 		c = mix(vCol, vec3(1.0), 0.35) * (0.85 + 0.25 * n.z);
 		o = vec4(c, vAlpha * 0.62);
 		return;
@@ -598,7 +510,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			gl.bindVertexArray(null)
 			this.meshes[key] = { vao, ib, n: m.i.length, model: m, data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
 		}
-		this.colors = { Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C' }
+		this.colors = ROUTE_COLORS
 		add('Red', transitCar('Red', this.colors.Red))
 		add('Orange', transitCar('Orange', this.colors.Orange))
 		add('Blue', transitCar('Blue', this.colors.Blue))
@@ -775,7 +687,6 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		gl.depthMask(false)
 		gl.enable(gl.BLEND)
 		gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-		gl.uniform3fv(p.u.uGhost, [0.96, 0.97, 1.0])
 		drawSet('gdata', 'gcount')
 		gl.enable(gl.DEPTH_TEST)
 		gl.depthMask(true)

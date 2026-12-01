@@ -14,8 +14,8 @@ export function sunElevation(ms, lat, lon) {
 }
 
 // How dark it is (0 day … 1 night) and the colour the map is multiplied by.
-export function skyState(ms) {
-	const q = new URLSearchParams(location.search).get('sky')
+const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('sky')
+export function skyState(ms, q = forced) {
 	const el = sunElevation(ms, 42.36, -71.06)
 	let night = q ? { night: 1, dusk: 0.5, day: 0 }[q] ?? 0 : Math.max(0, Math.min(1, (-el + 1) / 7))
 	const dusk = q === 'dusk' ? 1 : Math.max(0, 1 - Math.abs(el - 1) / 7) * (1 - night * 0.6)

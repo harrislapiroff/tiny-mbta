@@ -14,6 +14,11 @@ export function project(lon, lat) {
 	const [mx, my] = merc(lon, lat)
 	return [(mx - MX0) * C * K, -(my - MY0) * C * K]
 }
+/** The inverse of project(): local metres → [lon, lat]. */
+export function unproject(x, y) {
+	const mx = x / (C * K) + MX0, my = -y / (C * K) + MY0
+	return [mx * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) * 180) / Math.PI]
+}
 
 // The camera looks north and down at 45°, like an isometric model on a table.
 export const ELEV = Math.PI / 4
@@ -63,5 +68,7 @@ export const LINE_STYLE = {
 }
 
 export const ROUTE_COLORS = {
-	Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', CR: '#80276C',
+	Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C',
 }
+/** The line family a route id belongs to: Red, Orange, Blue, Green (any branch) or CR (any commuter rail line). */
+export const kindOf = (route) => (route?.startsWith('CR-') ? 'CR' : route?.startsWith('Green-') ? 'Green' : route)

@@ -1,6 +1,6 @@
 // Flat things drawn over the map on a 2D canvas: line routes (fading out as the real tracks become visible),
 // tunnels as dashed x-ray lines, station names and train labels.
-import { S, Cc } from './config.js'
+import { S, Cc, kindOf } from './config.js'
 
 export class Overlay {
 	constructor(canvas, trains) {
@@ -47,7 +47,7 @@ export class Overlay {
 					prev = i
 				}
 			}
-			this.routes.push({ id: rid, kind: rid.startsWith('CR-') ? 'CR' : rid.startsWith('Green-') ? 'Green' : rid, color: r.color, surface, tunnel })
+			this.routes.push({ id: rid, kind: kindOf(rid), color: r.color, surface, tunnel })
 		}
 		this.routes.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 		this.stations = T.stations

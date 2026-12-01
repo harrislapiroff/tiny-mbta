@@ -14,7 +14,6 @@ export class View {
 		this.vel = [0, 0]
 		this.zoomAnim = null
 		this.dirty = true
-		this.listeners = []
 	}
 	setBounds(b) {
 		this.b = b // {X0,Y0,X1,Y1}
@@ -51,7 +50,6 @@ export class View {
 		const mu = hu * 0.8, mv = hv * 0.8
 		this.cu = 2 * hu >= u1 - u0 ? (u0 + u1) / 2 : cl(this.cu, u0 + hu - mu, u1 - hu + mu)
 		this.cv = 2 * hv >= v1 - v0 ? (v0 + v1) / 2 : cl(this.cv, v0 + hv - mv, v1 - hv + mv)
-
 	}
 	// screen (CSS px) <-> plane (u, v)
 	toPlane(x, y) {
@@ -80,7 +78,7 @@ export class View {
 	step(now, dt) {
 		if (this.zoomAnim) {
 			const a = this.zoomAnim
-			let t = Math.min(1, (now - a.t0) / a.ms)
+			const t = a.ms > 0 ? Math.min(1, (now - a.t0) / a.ms) : 1
 			const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
 			this.cu = a.from[0] + (a.to[0] - a.from[0]) * e
 			this.cv = a.from[1] + (a.to[1] - a.from[1]) * e
@@ -214,7 +212,7 @@ export class View {
 			{ passive: false },
 		)
 		window.addEventListener('keydown', (e) => {
-			if (e.target.closest?.('input, textarea')) return
+			if (e.target.closest?.('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return
 			const k = { '+': 1.5, '=': 1.5, '-': 1 / 1.5, _: 1 / 1.5 }[e.key]
 			if (k) this.animateTo(this.cu, this.cv, this.scale * k, 300)
 			const pan = 120 / this.scale

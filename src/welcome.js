@@ -138,11 +138,9 @@ void main(){ vec3 n = normalize(vN); float d = max(dot(n, uSun), 0.0);
 		for (let c = 0; c < 3; c++) {
 			const s = s0 - c * 21.9 - 10.5
 			const a = at(s + 10), b = at(s - 10)
-			const m = at(s)
 			gl.uniform4f(U('uCar'), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.atan2(a[1] - b[1], a[0] - b[0]) + (c === 2 ? Math.PI : 0), 0.15)
 			gl.bindVertexArray(carV.a)
 			gl.drawElements(gl.TRIANGLES, carV.n, gl.UNSIGNED_SHORT, 0)
-			void m
 		}
 		gl.disable(gl.CULL_FACE)
 	}
