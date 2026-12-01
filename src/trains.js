@@ -1,7 +1,7 @@
 // Live MBTA trains: feed, track snapping, extrapolated motion and rendering.
 import { program, buffer } from './gl.js'
-import { S, Cc, SUN, project, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
-import { Shape, profile, profileAt, bearingToHeading, turnToward } from './motion.js'
+import { S, Cc, SUN, project, hex, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
+import { Shape, undelta, profile, profileAt, bearingToHeading, turnToward } from './motion.js'
 import { transitCar, coach, cabCar, locomotive, bus, pcc, CAR } from './models.js'
 import { DEPTH_MIN, DEPTH_MAX } from './map.js'
 
@@ -19,10 +19,12 @@ export const PARAMS = {
 	Blue: { a: 1.0, vmax: 22, dwell: 22 },
 	Green: { a: 0.9, vmax: 17, dwell: 20 },
 	CR: { a: 0.55, vmax: 35, dwell: 45 },
-	// These have no track in the model: they glide between the positions they report (see placeFree).
-	Mattapan: { free: true, vmax: 18 },
-	Bus: { free: true, vmax: 25 },
+	// Single vehicles that aren't run to predictions: they follow their route shape from report to report (see
+	// placeSolo). `lateral` is how far right of the published path they keep, so the two directions pass each other.
+	Mattapan: { solo: true, vmax: 18, lateral: 2.0 },
+	Bus: { solo: true, vmax: 25, lateral: 1.7 },
 }
+const ON_ROUTE = 45 // metres: a bus further than this from its route shape is treated as off it
 const PREDICTION_FIELDS = 'fields[prediction]=arrival_time,departure_time,stop_sequence,status,schedule_relationship,trip,stop,vehicle'
 const toPrediction = (p) => {
 	const a = p.attributes
@@ -54,7 +56,11 @@ export class Trains {
 			if (!this.byRoute.has(sh.route)) this.byRoute.set(sh.route, [])
 			this.byRoute.get(sh.route).push(sh)
 		}
-		// stations: platforms grouped by parent
+		this.groupStations()
+		this.initGL()
+	}
+	// stations: platforms grouped by parent
+	groupStations() {
 		const st = new Map()
 		for (const [id, s] of Object.entries(this.stops)) {
 			const key = s.p || id
@@ -67,7 +73,37 @@ export class Trains {
 			if (s.vt === 2) e.cr = true
 		}
 		this.stations = [...st.values()].map((e) => ({ ...e, x: e.x / e.n, y: e.y / e.n }))
-		this.initGL()
+	}
+
+	// Route shapes for buses and the Mattapan trolley: fetched after the map is up, and only if buses are shown.
+	// Until they arrive (or if they can't be had) those vehicles simply move between their reported positions.
+	async loadBuses() {
+		if (this.busesLoading) return
+		this.busesLoading = true
+		try {
+			const res = await fetch(this.base + 'buses.json')
+			if (!res.ok) throw new Error(`HTTP ${res.status}`)
+			const b = await res.json()
+			for (const [id, s] of Object.entries(b.shapes)) {
+				const sh = new Shape(id, { route: s.route, dir: s.dir, p: undelta(s.d) }, PARAMS[kindOf(s.route)].lateral)
+				this.shapes.set(id, sh)
+				if (!this.byRoute.has(s.route)) this.byRoute.set(s.route, [])
+				this.byRoute.get(s.route).push(sh)
+			}
+			for (const [id, r] of Object.entries(b.routes)) {
+				this.routes[id] ??= r
+				// the trolley is drawn as a line on the map like the other rail routes
+				if (kindOf(id) === 'Mattapan') Object.assign(this.routes[id], { color: ROUTE_COLORS.Mattapan, patterns: Object.entries(b.shapes).filter(([, s]) => s.route === id && s.typ === 1).map(([shape, s]) => ({ typ: 1, dir: s.dir, shape })) })
+			}
+			Object.assign(this.stops, b.stops)
+			this.groupStations()
+			this.soloShapes = true
+			for (const rec of this.vehicles.values()) if (rec.solo) this.placeSolo(rec)
+			this.onRoutes?.()
+		} catch (e) {
+			console.warn('bus routes', e)
+			this.busesLoading = false
+		}
 	}
 
 	now() {
@@ -79,7 +115,7 @@ export class Trains {
 	/** Where a vehicle is drawn: [x, y, z] in map metres. */
 	position(rec) {
 		if (rec.free) return rec.fx === undefined ? null : [rec.fx, rec.fy, 0]
-		return rec.shape ? rec.shape.at(rec.sDisp) : null
+		return rec.shape && rec.sDisp !== undefined ? rec.shape.at(rec.sDisp) : null
 	}
 	/** Show or hide buses. Hidden buses aren't requested from the feed either. */
 	setBuses(on) {
@@ -88,12 +124,16 @@ export class Trains {
 		if (!on) {
 			for (const rec of this.vehicles.values()) if (rec.kind === 'Bus') rec.missing = 3
 			if (this.vehicles.get(this.selected)?.kind === 'Bus') this.select(null)
-		} else if (!this.status.snapshot && !this.polling) this.pollVehicles()
+		} else {
+			this.loadBuses()
+			if (!this.status.snapshot && !this.polling) this.pollVehicles()
+		}
 		this.emit()
 	}
 
 	// ---------------------------------------------------------------- feed
 	start(snapshot) {
+		if (this.showBuses) this.loadBuses()
 		if (snapshot) {
 			this.skew = snapshot.at - Date.now()
 			this.ingestVehicles(snapshot.vehicles)
@@ -157,7 +197,7 @@ export class Trains {
 		// Trains run to their predictions. There are far too many buses to ask for them all within the rate limit,
 		// and buses don't need them to move, so only the selected one is fetched.
 		this.pollSelected()
-		const trips = [...this.vehicles.values()].filter((v) => !v.free && v.tripId).map((v) => v.tripId)
+		const trips = [...this.vehicles.values()].filter((v) => !v.solo && v.tripId).map((v) => v.tripId)
 		if (!trips.length) return
 		try {
 			const out = { data: [] }
@@ -173,7 +213,7 @@ export class Trains {
 	// Next stops for the selected bus or trolley, with the stop names (bus stops aren't in transit.json).
 	async pollSelected() {
 		const rec = this.vehicles.get(this.selected)
-		if (!rec?.free || !rec.tripId || this.status.snapshot) return
+		if (!rec?.solo || !rec.tripId || this.status.snapshot) return
 		// selections can change quickly (stepping through a line): leave a gap between requests
 		const wait = 3000 - (Date.now() - (this.lastSelectedPoll || 0))
 		if (wait > 0) {
@@ -223,7 +263,7 @@ export class Trains {
 				headsign: trip?.attributes?.headsign || rec.headsign, tripName: trip?.attributes?.name,
 				shapeId: trip?.relationships?.shape?.data?.id || rec.shapeId, missing: 0,
 			})
-			if (PARAMS[kind].free) this.placeFree(rec)
+			if (PARAMS[kind].solo) this.placeSolo(rec)
 			else this.place(rec)
 		}
 		for (const rec of this.vehicles.values()) if (!seen.has(rec.id)) rec.missing++
@@ -252,14 +292,56 @@ export class Trains {
 		for (const f of this.listeners) f()
 	}
 
-	// Buses and the Mattapan trolley have no track in the model. Each new report starts a glide from where the
-	// vehicle is drawn to where it now says it is, lasting about as long as the gap between reports, so the
-	// drawing runs one report behind but follows the street the bus actually took.
-	placeFree(rec) {
+	// Buses and the Mattapan trolley. There are too many to fetch predictions for, so they aren't run ahead to
+	// a timetable like the trains: each report starts a glide along the route shape from where the vehicle is
+	// drawn to where it now says it is, lasting about as long as the gap between reports. The drawing runs one
+	// report behind, but keeps to the street, takes corners properly and never overshoots a red light.
+	placeSolo(rec) {
 		const b = this.mapBounds
-		rec.free = true
+		rec.solo = true
 		rec.model = rec.kind === 'Bus' ? (SILVER_LINE[rec.route] ? 'SL' : 'Bus') : rec.kind
 		rec.off = !!b && (rec.x < b.X0 || rec.x > b.X1 || rec.y < b.Y0 || rec.y > b.Y1)
+		const shape = this.soloShapes ? this.pickShape(rec) : null
+		const same = shape && rec.shape === shape && !rec.free
+		let r = shape && shape.snap(rec.x, rec.y, same ? rec.sDisp : undefined, 1500)
+		if (r && r.d > ON_ROUTE && same) r = shape.snap(rec.x, rec.y)
+		if (!r || r.d > ON_ROUTE) {
+			// on a detour, pulling out of the garage, or a route we have no shape for: move freely
+			if (!rec.free && rec.shape && rec.sDisp !== undefined) {
+				;[rec.fx, rec.fy, , rec.fh] = rec.shape.at(rec.sDisp)
+				rec.hTarget = rec.fh
+			}
+			rec.shape = null
+			rec.segs = null
+			this.placeFree(rec)
+			return
+		}
+		if (!same) {
+			// joining the shape: start from where the vehicle is drawn now, if that is on the shape and behind
+			let s = r.s
+			if (rec.fx !== undefined) {
+				const q = shape.snap(rec.fx, rec.fy, r.s, 600)
+				if (q.d < ON_ROUTE && q.s <= r.s) s = q.s
+			}
+			rec.sDisp = s
+			rec.free = false
+			rec.glide = null
+			rec.glideObs = undefined
+			rec.shape = shape
+		}
+		rec.sObs = r.s
+		if (rec.updated === rec.trackObs) return
+		const T = Math.max(4, Math.min(20, (rec.updated - (rec.trackObs || rec.updated - 10000)) / 1000))
+		rec.trackObs = rec.updated
+		// turned back, or started the trip again from the top
+		if (r.s < rec.sDisp - 120) rec.sDisp = r.s
+		const now = this.now(), D = Math.max(0, r.s - rec.sDisp)
+		rec.segs = [{ t0: now, t1: now + T * 1000, s0: rec.sDisp, s1: rec.sDisp + D, prof: { D, T, v0: 0, lin: true } }]
+	}
+	// With no shape to follow, glide in a straight line between reports instead.
+	placeFree(rec) {
+		rec.free = true
+		rec.trackObs = undefined
 		const reported = rec.bearing == null ? undefined : bearingToHeading(rec.bearing)
 		const jump = rec.fx === undefined ? Infinity : Math.hypot(rec.x - rec.fx, rec.y - rec.fy)
 		if (jump > 800) {
@@ -289,8 +371,8 @@ export class Trains {
 		rec.fh = turnToward(rec.fh, rec.hTarget, 1 - Math.exp(-dt * 4))
 	}
 
-	// Choose the shape and work out where along it the train is.
-	place(rec) {
+	// The shape a vehicle's trip follows, or failing that the nearest shape of its route and direction.
+	pickShape(rec) {
 		let shape = this.shapes.get(rec.shapeId)
 		if (!shape || (rec.dir != null && shape.dir != null && shape.dir !== rec.dir && shape.route === rec.route)) {
 			// nearest shape of the same route and direction
@@ -302,6 +384,11 @@ export class Trains {
 			}
 			shape = best?.sh
 		}
+		return shape
+	}
+	// Choose the shape and work out where along it the train is.
+	place(rec) {
+		const shape = this.pickShape(rec)
 		if (!shape) {
 			rec.shape = null
 			return
@@ -457,8 +544,14 @@ export class Trains {
 
 	// Cars of one train: [{model, x, y, z, heading, pitch, lead, tail}]
 	consist(rec) {
-		if (rec.free) return rec.fx === undefined ? [] : [{ model: rec.model, x: rec.fx, y: rec.fy, z: 0, h: rec.fh, pitch: 0, lead: true, tail: false, len: CAR[rec.model].len }]
+		if (rec.free) return rec.fx === undefined ? [] : [{ model: rec.model, x: rec.fx, y: rec.fy, z: 0, h: rec.fh, ht: rec.fh, pitch: 0, lead: true, tail: false, len: CAR[rec.model].len }]
 		const sh = rec.shape
+		if (rec.solo) {
+			if (!sh || rec.sDisp === undefined) return []
+			const len = CAR[rec.model].len
+			const [x, y, z, h, pitch] = sh.pose(rec.sDisp, len)
+			return [{ model: rec.model, x, y, z, h, ht: h, pitch, lead: true, tail: false, len, tracked: true }]
+		}
 		if (!sh) return []
 		const kind = rec.kind
 		const spec = CAR[kind]
@@ -483,7 +576,7 @@ export class Trains {
 			// lead car faces forward; the last car of a rapid transit train faces back (cab ends)
 			const flip = kind !== 'CR' && i === n - 1 && n > 1
 			const flipLoco = kind === 'CR' && model === 'loco' && !outbound
-			cars.push({ model, x, y, z, h: flip || flipLoco ? h + Math.PI : h, pitch: flip || flipLoco ? -pitch : pitch, lead: i === 0, tail: i === n - 1, len })
+			cars.push({ model, x, y, z, ht: h, tracked: true, h: flip || flipLoco ? h + Math.PI : h, pitch: flip || flipLoco ? -pitch : pitch, lead: i === 0, tail: i === n - 1, len })
 			s -= len + spec.gap
 		}
 		return cars
@@ -521,7 +614,7 @@ void main(){
 		const FS = `#version 300 es
 precision highp float;
 in vec3 vN; in vec3 vCol; in float vEmit; in float vAlpha; in float vHi; in float vGhost; in float vZ;
-uniform vec3 uTint; uniform float uNight;
+uniform vec3 uTint; uniform float uNight; uniform vec3 uLine;
 out vec4 o;
 const vec3 SUN = vec3(${SUN.map((x) => x.toFixed(5)).join(',')});
 void main(){
@@ -533,8 +626,10 @@ void main(){
 	c = mix(c, c * 0.65 + vec3(1.0, 0.92, 0.55) * 0.35, vHi * 0.6);
 	if (vGhost > 0.5) {
 		// seen through the city: flat, bright and see-through, with the line colour showing
-		c = mix(vCol, vec3(1.0), 0.35) * (0.85 + 0.25 * n.z);
-		o = vec4(c, vAlpha * 0.62);
+		// mostly the line's colour: the pale car bodies alone are lost against pale roofs
+		c = mix(uLine, vCol, 0.4) * (0.9 + 0.3 * n.z);
+		c = mix(c, vec3(1.0, 0.95, 0.7), vHi * 0.35);
+		o = vec4(c, vAlpha * 0.8);
 		return;
 	}
 	o = vec4(c, vAlpha);
@@ -607,7 +702,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			gl.vertexAttribPointer(a.iMisc, 4, gl.FLOAT, false, 32, 16)
 			gl.vertexAttribDivisor(a.iMisc, 1)
 			gl.bindVertexArray(null)
-			this.meshes[key] = { vao, ib, n: m.i.length, model: m, data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
+			this.meshes[key] = { vao, ib, n: m.i.length, model: m, line: hex(this.colors[key] || this.colors.CR), data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
 		}
 		this.colors = ROUTE_COLORS
 		add('Red', transitCar('Red', this.colors.Red))
@@ -689,13 +784,17 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				const ghost = c.z < -1.5 ? 1 : 0
 				const key = c.model
 				const m = this.meshes[key]
-				// exaggerated cars spread out along the track from the lead car
+				// exaggerated cars spread out along the track from the lead car, and move further to their own
+				// side of it, so enlarged trains on neighbouring tracks still pass rather than overlap
 				let x = c.x, y = c.y
 				if (exag > 1) {
 					const lead = cars[0]
-					x = lead.x + (c.x - lead.x) * exag
-					y = lead.y + (c.y - lead.y) * exag
+					const side = c.tracked ? (m.model.width / 2 + 0.3) * (exag - 1) : 0
+					x = lead.x + (c.x - lead.x) * exag + Math.sin(c.ht) * side
+					y = lead.y + (c.y - lead.y) * exag - Math.cos(c.ht) * side
 				}
+				c.dx = x
+				c.dy = y
 				const z = c.z
 				if (z > -7) {
 					m.data = push(m.data, m.count, 8, [x - refX, y - refY, z, c.h, c.pitch, rec.alpha, sel, 0])
@@ -728,12 +827,11 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				}
 			}
 			if (any) {
-				const lead = cars[0]
-				const [sx, sy] = view.worldToScreen(lead.x, lead.y, Math.max(lead.z, 0))
-				const last = cars[cars.length - 1]
-				const lx = exag > 1 ? lead.x + (last.x - lead.x) * exag : last.x, ly = exag > 1 ? lead.y + (last.y - lead.y) * exag : last.y
-				const [ex, ey] = view.worldToScreen(lx, ly, Math.max(last.z, 0))
-				screen.push({ rec, sx, sy, ex, ey, ghost: lead.z < -1.5, free: !!rec.free })
+				// where the train was drawn (cars culled off screen keep their true position: near enough)
+				const lead = cars[0], last = cars[cars.length - 1]
+				const [sx, sy] = view.worldToScreen(lead.dx ?? lead.x, lead.dy ?? lead.y, Math.max(lead.z, 0))
+				const [ex, ey] = view.worldToScreen(last.dx ?? last.x, last.dy ?? last.y, Math.max(last.z, 0))
+				screen.push({ rec, sx, sy, ex, ey, ghost: lead.z < -1.5, solo: !!rec.solo })
 			}
 		}
 		const proj = [(2 * view.scale) / W, (2 * view.scale) / H, 1 / DHALF]
@@ -773,6 +871,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			for (const m of Object.values(this.meshes)) {
 				const n = m[countField]
 				if (!n) continue
+				gl.uniform3fv(p.u.uLine, m.line)
 				gl.bindVertexArray(m.vao)
 				gl.bindBuffer(gl.ARRAY_BUFFER, m.ib)
 				gl.bufferData(gl.ARRAY_BUFFER, m[field].subarray(0, n * 8), gl.STREAM_DRAW)

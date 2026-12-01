@@ -106,7 +106,7 @@ export class Overlay {
 		if (pill > 0.01) {
 			ctx.lineCap = 'round'
 			for (const t of screenTrains) {
-				if (t.free) {
+				if (t.solo) {
 					// buses and trolleys: a small dot, so hundreds of them don't bury the map
 					const sel = this.trains.selected === t.rec.id
 					ctx.globalAlpha = pill

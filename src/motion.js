@@ -1,8 +1,23 @@
 // Pure track geometry and motion maths, kept free of browser APIs so it can be unit-tested in Node.
 
 // ------------------------------------------------------------------ shapes
+/** Unpack a shape stored as delta-coded decimetre triples (buses.json) into flat metres. */
+export function undelta(d) {
+	const p = new Array(d.length)
+	let x = 0, y = 0, z = 0
+	for (let i = 0; i < d.length; i += 3) {
+		p[i] = (x += d[i]) / 10
+		p[i + 1] = (y += d[i + 1]) / 10
+		p[i + 2] = (z += d[i + 2]) / 10
+	}
+	return p
+}
+
 export class Shape {
-	constructor(id, s) {
+	// s.p is the published path as x, y, z triples. Vehicles keep to the right of it: by s.o (decimetres at each
+	// vertex, worked out from the mapped tracks by tools/data/tracks.mjs) or else by `lateral` metres throughout,
+	// so the two directions of a line run side by side instead of through each other.
+	constructor(id, s, lateral = 0) {
 		this.id = id
 		this.route = s.route
 		this.dir = s.dir
@@ -12,8 +27,21 @@ export class Shape {
 		this.Z = new Float64Array(n)
 		this.D = new Float64Array(n)
 		for (let i = 0; i < n; i++) {
-			this.X[i] = p[i * 3]
-			this.Y[i] = p[i * 3 + 1]
+			const off = s.o ? s.o[i] / 10 : lateral
+			let nx = 0, ny = 0
+			if (off) {
+				// the right-hand normal at a vertex: the mean of the segments either side
+				const a = Math.max(0, i - 1) * 3, b = Math.min(n - 1, i + 1) * 3
+				const ax = p[i * 3] - p[a], ay = p[i * 3 + 1] - p[a + 1], bx = p[b] - p[i * 3], by = p[b + 1] - p[i * 3 + 1]
+				const al = Math.hypot(ax, ay) || 1, bl = Math.hypot(bx, by) || 1
+				const tx = ax / al + bx / bl, ty = ay / al + by / bl, tl = Math.hypot(tx, ty)
+				if (tl > 1e-6) {
+					nx = (ty / tl) * off
+					ny = (-tx / tl) * off
+				}
+			}
+			this.X[i] = p[i * 3] + nx
+			this.Y[i] = p[i * 3 + 1] + ny
 			this.Z[i] = p[i * 3 + 2]
 			if (i) this.D[i] = this.D[i - 1] + Math.hypot(this.X[i] - this.X[i - 1], this.Y[i] - this.Y[i - 1])
 		}

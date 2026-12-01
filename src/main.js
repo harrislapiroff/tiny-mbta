@@ -87,6 +87,7 @@ async function boot() {
 	trains.showBuses = buses !== '0'
 	if (params.has('clean')) for (const id of ['hud', 'zoom', 'panel-toggle']) document.getElementById(id).style.display = 'none'
 	overlay = new Overlay(document.getElementById('labels'), trains)
+	trains.onRoutes = () => overlay.build()
 	ui = new UI(trains, view)
 	view.attach((x, y) => pick(x, y, true))
 	view.hover = (x, y) => canvas.classList.toggle('clickable', !!pick(x, y, false))

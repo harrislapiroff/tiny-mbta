@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Shape, profile, profileAt, bearingToHeading, turnToward } from '../src/motion.js'
+import { Shape, undelta, profile, profileAt, bearingToHeading, turnToward } from '../src/motion.js'
 
 // an L-shaped track: 100 m east, then 100 m north, climbing 10 m on the second leg
 const L = () => new Shape('L', { route: 'Red', dir: 0, p: [0, 0, 0, 100, 0, 0, 100, 100, 10] })
@@ -84,4 +84,24 @@ test('turnToward takes the short way round', () => {
 	assert.ok(Math.abs(Math.abs(turnToward(a, b, 0.5)) - Math.PI) < 1e-9)
 	assert.ok(Math.abs(turnToward(0.2, 0.2 + 4 * Math.PI, 0.5) - 0.2) < 1e-9)
 	assert.equal(turnToward(1, 2, 1), 2)
+})
+
+test('undelta unpacks delta-coded decimetres', () => {
+	assert.deepEqual(undelta([10, 20, 0, 5, -5, 30, -15, 0, -30]), [1, 2, 0, 1.5, 1.5, 3, 0, 1.5, 0])
+})
+
+test('Shape keeps to the right of its path', () => {
+	// heading east, right is south; after the corner heading north, right is east
+	const s = new Shape('L', { p: [0, 0, 0, 100, 0, 0, 100, 100, 0] }, 2)
+	assert.deepEqual([s.X[0], s.Y[0]], [0, -2])
+	assert.ok(Math.abs(s.X[2] - 102) < 1e-9 && Math.abs(s.Y[2] - 100) < 1e-9)
+	// the two directions of the same path end up either side of it
+	const back = new Shape('R', { p: [100, 0, 0, 0, 0, 0] }, 2)
+	assert.deepEqual([back.X[0], back.Y[0]], [100, 2])
+})
+
+test('Shape takes per-vertex offsets in decimetres', () => {
+	const s = new Shape('o', { p: [0, 0, 0, 100, 0, 0, 200, 0, 0], o: [0, 20, -35] })
+	assert.deepEqual(Array.from(s.Y), [0, -2, 3.5])
+	assert.deepEqual(Array.from(s.X), [0, 100, 200])
 })

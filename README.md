@@ -3,7 +3,8 @@
 A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commuter Rail train, the Mattapan trolley and every bus, running through a little 2.5D model of the city — in the spirit of [Tiny SFO](https://tinysfo.com).
 
 - **Live trains** from the [MBTA V3 API](https://www.mbta.com/developers/v3-api), polled every 10 s (predictions every ~20 s). Between updates each train is moved along its track with an acceleration/cruise/braking profile that reaches each stop at the MBTA's own predicted arrival time, and dwells until the predicted departure.
-- **Buses and the Mattapan trolley** have no track in the model, so they glide between the positions they report (one report, about 10 s, behind) and are drawn at street level: a bus on a bridge or in a tunnel is drawn on the ground or water below. Buses outside the modelled area aren't shown. The panel's *Hide buses* button (or `?buses=0`) turns buses off and stops requesting them.
+- **Buses and the Mattapan trolley** follow their route shapes along the streets, over bridges and through tunnels, keeping to the right. There are too many to fetch predictions for, so each one moves from the last position it reported to the newest (one report, about 10 s, behind). A bus that leaves its route (a detour, a trip to the garage) moves in a straight line between reports until it is back. Buses outside the modelled area aren't shown. The panel's *Hide buses* button (or `?buses=0`) turns buses off and stops requesting them.
+- **Two tracks**: the MBTA publishes one path per line, shared by both directions. Each direction is moved onto its own track using the tracks in the map (`tools/data/tracks.mjs`), so trains pass instead of meeting head-on. On single track they share, as the real ones do.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
 - **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
@@ -59,6 +60,16 @@ python3 tools/data/stage2.py      # stage 2: dissolve, heights, bridges
 python3 tools/data/stage3.py      # stage 3: trees, chunk and encode -> public/map
 python3 tools/data/transit.py     # MBTA shapes, stops, tunnel profiles -> public/transit.json
 ```
+
+Two further steps need only Node and the files already in `public/`:
+
+```sh
+npm run data:tracks     # which track each direction runs on -> adds offsets to public/transit.json
+npm run data:buses      # bus and Mattapan route shapes from the MBTA API -> public/buses.json
+npm run data:snapshot   # save the live feed for offline development -> public/snapshot.json
+```
+
+`data:tracks` must be run again after `transit.py`. `data:buses` lays each bus route over the map's roads: where a route runs along a bridge deck it takes the deck's height, and where it leaves the mapped roads for more than 200 m (the map leaves tunnels out) it is put underground. Run it when the MBTA changes its bus routes. Both API tools respect the keyless rate limit; set `MBTA_API_KEY` to go faster.
 
 ## Credits
 

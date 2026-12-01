@@ -95,7 +95,7 @@ export class UI {
 		// home: live counts
 		// buses beyond the edge of the model aren't drawn, so they aren't counted either
 		const counts = { Red: 0, Orange: 0, Blue: 0, Green: 0, Mattapan: 0, CR: 0, Bus: 0 }
-		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined && !(r.free && r.off)) counts[r.kind]++
+		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined && !(r.solo && r.off)) counts[r.kind]++
 		for (const [k, n] of Object.entries(counts)) {
 			const c = this.chips[k]
 			if (c.count === n) continue
@@ -155,12 +155,12 @@ export class UI {
 		const cars = rec.carriages.map((c) => c.label).filter(Boolean)
 		const occ = rec.carriages.map((c) => c.occupancy_status).find((o) => o && o !== 'NO_DATA_AVAILABLE') || rec.occupancy
 		const rows = [
-			[rec.free ? 'Vehicle' : 'Train', isBus ? (rec.label ? `Bus ${rec.label}` : '—') : rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? [rec.tripName && `Train ${rec.tripName}`, rec.label && `${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}`].filter(Boolean).join(' · ') || '—' : rec.label ? `Car ${rec.label}` : '—'],
+			[rec.solo ? 'Vehicle' : 'Train', isBus ? (rec.label ? `Bus ${rec.label}` : '—') : rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? [rec.tripName && `Train ${rec.tripName}`, rec.label && `${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}`].filter(Boolean).join(' · ') || '—' : rec.label ? `Car ${rec.label}` : '—'],
 			['Cars', cars.length ? ((cars.length > 4 || rec.kind === 'Green') && !isCR ? `${cars.length} · ${cars.join(' ')}` : `${cars.length}`) : '—'],
 			['Equipment', FLEET[rec.model || rec.kind]],
 			['Speed', rec.status === 'STOPPED_AT' || mph < 1 ? 'Stopped' : `${mph} mph`],
 		]
-		if (rec.free) rows.splice(1, 1) // one vehicle: no car list
+		if (rec.solo) rows.splice(1, 1) // one vehicle: no car list
 		if (occ && OCC[occ]) rows.push(['Crowding', OCC[occ]])
 		if (rec.shape && rec.shape.at(rec.sDisp)[2] < -1.5) rows.push(['Where', 'In a tunnel'])
 		$('train-details').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')
