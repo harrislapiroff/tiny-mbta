@@ -108,3 +108,14 @@ export function profileAt(p, t) {
 	const u = t - tc
 	return [Math.min(p.D, s2 + vc * u - 0.5 * a * u * u), vc - a * u]
 }
+
+// ------------------------------------------------------------------ vehicles without a track
+/** A compass bearing (degrees clockwise from north) as a heading in the map's axes (radians anticlockwise from east). */
+export const bearingToHeading = (deg) => Math.PI / 2 - (deg * Math.PI) / 180
+/** Turn heading h a fraction k of the way toward target, the short way round. */
+export function turnToward(h, target, k) {
+	let d = (target - h) % (2 * Math.PI)
+	if (d > Math.PI) d -= 2 * Math.PI
+	if (d < -Math.PI) d += 2 * Math.PI
+	return h + d * k
+}

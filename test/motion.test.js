@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Shape, profile, profileAt } from '../src/motion.js'
+import { Shape, profile, profileAt, bearingToHeading, turnToward } from '../src/motion.js'
 
 // an L-shaped track: 100 m east, then 100 m north, climbing 10 m on the second leg
 const L = () => new Shape('L', { route: 'Red', dir: 0, p: [0, 0, 0, 100, 0, 0, 100, 100, 10] })
@@ -69,4 +69,19 @@ test('profile falls back to constant speed when the schedule is physically impos
 	assert.ok(p.lin)
 	assert.equal(profileAt(p, 10)[0], 2500)
 	assert.ok(profile(100, 0.2, 0, 1, 24).lin)
+})
+
+test('bearingToHeading converts compass bearings to map headings', () => {
+	const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12)
+	near(bearingToHeading(90), 0) // east
+	near(bearingToHeading(0), Math.PI / 2) // north
+	near(Math.cos(bearingToHeading(270)), -1) // west
+})
+
+test('turnToward takes the short way round', () => {
+	const a = (170 * Math.PI) / 180, b = (-170 * Math.PI) / 180
+	// 20° apart across the ±180° seam: halfway is 180°, not 0°
+	assert.ok(Math.abs(Math.abs(turnToward(a, b, 0.5)) - Math.PI) < 1e-9)
+	assert.ok(Math.abs(turnToward(0.2, 0.2 + 4 * Math.PI, 0.5) - 0.2) < 1e-9)
+	assert.equal(turnToward(1, 2, 1), 2)
 })

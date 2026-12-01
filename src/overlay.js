@@ -1,6 +1,6 @@
 // Flat things drawn over the map on a 2D canvas: line routes (fading out as the real tracks become visible),
 // tunnels as dashed x-ray lines, station names and train labels.
-import { S, Cc, kindOf } from './config.js'
+import { S, Cc, kindOf, busName } from './config.js'
 
 export class Overlay {
 	constructor(canvas, trains) {
@@ -106,6 +106,20 @@ export class Overlay {
 		if (pill > 0.01) {
 			ctx.lineCap = 'round'
 			for (const t of screenTrains) {
+				if (t.free) {
+					// buses and trolleys: a small dot, so hundreds of them don't bury the map
+					const sel = this.trains.selected === t.rec.id
+					ctx.globalAlpha = pill
+					ctx.fillStyle = '#fff'
+					ctx.beginPath()
+					ctx.arc(t.sx, t.sy, sel ? 5 : 3.2, 0, Math.PI * 2)
+					ctx.fill()
+					ctx.fillStyle = this.trains.colors[t.rec.model]
+					ctx.beginPath()
+					ctx.arc(t.sx, t.sy, sel ? 3.6 : 2.2, 0, Math.PI * 2)
+					ctx.fill()
+					continue
+				}
 				let dx = t.ex - t.sx, dy = t.ey - t.sy
 				const L = Math.hypot(dx, dy) || 1
 				const len = Math.max(6, Math.min(16, L))
@@ -144,8 +158,9 @@ export class Overlay {
 		for (const t of screenTrains) {
 			const rec = t.rec
 			const sel = this.trains.selected === rec.id
-			if (!labelTrains && !sel) continue
-			const text = rec.kind === 'CR' ? `${rec.tripName ? rec.tripName + ' · ' : ''}${rec.headsign || ''}` : rec.kind === 'Green' ? `${rec.route.slice(6)} · ${rec.headsign || ''}` : rec.headsign || rec.route
+			// buses are labelled only close in, where there is room for them all
+			if (!(rec.kind === 'Bus' ? sc > 1.3 : labelTrains) && !sel) continue
+			const text = rec.kind === 'Bus' ? `${busName(rec.route)} · ${rec.headsign || ''}` : rec.kind === 'Mattapan' ? `Mattapan · ${rec.headsign || ''}` : rec.kind === 'CR' ? `${rec.tripName ? rec.tripName + ' · ' : ''}${rec.headsign || ''}` : rec.kind === 'Green' ? `${rec.route.slice(6)} · ${rec.headsign || ''}` : rec.headsign || rec.route
 			if (!text) continue
 			trainLabels.push({ t, text, sel })
 		}
@@ -156,7 +171,7 @@ export class Overlay {
 			const w = ctx.measureText(text).width + 18
 			if (x < -50 || x > view.W + 50 || y < -20 || y > view.H + 20) continue
 			if (!sel && !fits(x - w / 2, y - 9, x + w / 2, y + 9)) continue
-			const color = this.trains.colors[t.rec.kind]
+			const color = this.trains.colors[t.rec.model || t.rec.kind]
 			ctx.globalAlpha = t.ghost && !sel ? 0.7 : 1
 			ctx.fillStyle = 'rgba(255,255,255,0.94)'
 			ctx.shadowColor = 'rgba(20,30,40,0.18)'

@@ -1,6 +1,6 @@
 // The panel: home, attribution and train pages, with a small 3D preview of the selected train.
-import { transitCar, coach, cabCar, locomotive } from './models.js'
-import { SUN } from './config.js'
+import { transitCar, coach, cabCar, locomotive, bus, pcc } from './models.js'
+import { SUN, busName, SILVER_LINE } from './config.js'
 import { PARAMS } from './trains.js'
 
 const $ = (id) => document.getElementById(id)
@@ -11,9 +11,10 @@ const OCC = {
 	EMPTY: 'Empty', MANY_SEATS_AVAILABLE: 'Many seats', FEW_SEATS_AVAILABLE: 'Few seats', STANDING_ROOM_ONLY: 'Standing room',
 	CRUSHED_STANDING_ROOM_ONLY: 'Very crowded', FULL: 'Full', NOT_ACCEPTING_PASSENGERS: 'Not boarding',
 }
-const CHIP_NAME = { Red: 'Red', Orange: 'Orange', Blue: 'Blue', Green: 'Green', CR: 'Commuter Rail' }
+const CHIP_NAME = { Red: 'Red', Orange: 'Orange', Blue: 'Blue', Green: 'Green', Mattapan: 'Mattapan', CR: 'Commuter Rail', Bus: 'Bus' }
+const CHIP_TITLE = { Red: 'a Red Line train', Orange: 'an Orange Line train', Blue: 'a Blue Line train', Green: 'a Green Line train', Mattapan: 'a Mattapan trolley', CR: 'a Commuter Rail train', Bus: 'a bus' }
 const LINE_NAME = { Red: 'Red Line', Orange: 'Orange Line', Blue: 'Blue Line', Green: 'Green Line' }
-const FLEET = { Red: 'Red Line car', Orange: 'CRRC Orange Line car', Blue: 'Siemens Blue Line car', Green: 'Light rail vehicles', CR: 'Bi-level coaches' }
+const FLEET = { Red: 'Red Line car', Orange: 'CRRC Orange Line car', Blue: 'Siemens Blue Line car', Green: 'Light rail vehicles', CR: 'Bi-level coaches', Mattapan: 'PCC streetcar', Bus: '40 ft bus', SL: '60 ft articulated bus' }
 
 export class UI {
 	constructor(trains, view) {
@@ -38,6 +39,13 @@ export class UI {
 			$('counts').append(b)
 			this.chips[kind] = { b, n: b.querySelector('b'), name, count: -1 }
 		}
+		$('buses-toggle').onclick = () => {
+			const on = !trains.showBuses
+			trains.setBuses(on)
+			try {
+				localStorage.setItem('tiny-mbta:buses', on ? '1' : '0')
+			} catch {}
+		}
 		trains.listeners.add(() => this.refresh())
 		this.preview = new Preview($('train-preview'))
 		setInterval(() => this.refresh(true), 1000)
@@ -54,7 +62,7 @@ export class UI {
 	// Select the next train of a line (in a stable order), so repeated presses tour the whole line.
 	visit(kind) {
 		const T = this.trains
-		const ids = [...T.vehicles.values()].filter((r) => r.kind === kind && r.missing < 3 && r.shape && !r.off).map((r) => r.id).sort()
+		const ids = [...T.vehicles.values()].filter((r) => r.kind === kind && r.missing < 3 && (r.shape || r.free) && !r.off).map((r) => r.id).sort()
 		if (!ids.length) return
 		T.select(ids[(ids.indexOf(T.selected) + 1) % ids.length])
 		this.setFollow(true)
@@ -67,8 +75,9 @@ export class UI {
 		if (on) {
 			this.view.follow = () => {
 				const r = T.vehicles.get(T.selected)
-				if (!r?.shape) return null
-				const [x, y, z] = r.shape.at(r.sDisp)
+				const p = r && T.position(r)
+				if (!p) return null
+				const [x, y, z] = p
 				// keep the train in the part of the screen the panel doesn't cover
 				const box = this.hud.getBoundingClientRect()
 				const v = this.view
@@ -84,16 +93,18 @@ export class UI {
 	refresh(tick) {
 		const T = this.trains
 		// home: live counts
-		const counts = { Red: 0, Orange: 0, Blue: 0, Green: 0, CR: 0 }
-		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined) counts[r.kind]++
+		// buses beyond the edge of the model aren't drawn, so they aren't counted either
+		const counts = { Red: 0, Orange: 0, Blue: 0, Green: 0, Mattapan: 0, CR: 0, Bus: 0 }
+		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined && !(r.free && r.off)) counts[r.kind]++
 		for (const [k, n] of Object.entries(counts)) {
 			const c = this.chips[k]
 			if (c.count === n) continue
 			c.count = n
 			c.n.textContent = n
 			c.b.disabled = !n
-			c.b.title = n ? `Show a ${c.name === 'Commuter Rail' ? c.name : c.name + ' Line'} train` : ''
+			c.b.title = n ? `Show ${CHIP_TITLE[k]}` : ''
 		}
+		$('buses-toggle').textContent = T.showBuses ? 'Hide buses' : 'Show buses'
 		const st = T.status
 		// "live" only while reports keep arriving
 		const stale = st.ok && !st.snapshot && Date.now() - st.last > 45000
@@ -115,15 +126,16 @@ export class UI {
 		}
 		const isCR = rec.kind === 'CR'
 		const route = T.routes[rec.route]
-		$('train-title').textContent = isCR ? `${route?.name?.replace(' Line', '') || 'Commuter Rail'} ${rec.tripName || ''}`.trim() : rec.kind === 'Green' ? `Green Line ${rec.route.slice(6)}` : LINE_NAME[rec.kind]
-		$('train-title').style.setProperty('--c', T.colors[rec.kind])
-		this.preview.set(rec.kind, T.colors[rec.kind], isCR ? (rec.dir === 0 ? 'loco' : 'cab') : rec.kind)
+		const isBus = rec.kind === 'Bus'
+		$('train-title').textContent = isBus ? (SILVER_LINE[rec.route] ? `Silver Line ${busName(rec.route)}` : `Bus ${rec.route}`) : rec.kind === 'Mattapan' ? 'Mattapan Trolley' : isCR ? `${route?.name?.replace(' Line', '') || 'Commuter Rail'} ${rec.tripName || ''}`.trim() : rec.kind === 'Green' ? `Green Line ${rec.route.slice(6)}` : LINE_NAME[rec.kind]
+		$('train-title').style.setProperty('--c', T.colors[rec.model || rec.kind])
+		this.preview.set(rec.kind, T.colors[rec.model || rec.kind], isCR ? (rec.dir === 0 ? 'loco' : 'cab') : rec.model || rec.kind)
 		const dest = rec.headsign || route?.dest?.[rec.dir] || ''
 		const dirName = route?.dirs?.[rec.dir] || ''
-		$('train-dest').innerHTML = `<span class="to">${esc(dirName)} to</span>${esc(dest)}`
+		$('train-dest').innerHTML = `<span class="to">${dirName ? esc(dirName) + ' to' : 'To'}</span>${esc(dest || '—')}`
 		// status line
-		const stop = T.stops[rec.stopId]
-		$('train-status').textContent = stop ? `${STATUS[rec.status] || 'Near'} ${stop.n}` : ''
+		const stop = T.stopName(rec.stopId)
+		$('train-status').textContent = stop ? `${STATUS[rec.status] || 'Near'} ${stop}` : ''
 		// upcoming stops
 		const now = T.now()
 		const up = (rec.preds || []).filter((p) => (rec.status === 'STOPPED_AT' ? p.seq > rec.seq : p.seq >= rec.seq) && (p.arr || p.dep) && (p.arr || p.dep) > now - 30000).slice(0, isCR ? 6 : 5)
@@ -133,7 +145,7 @@ export class UI {
 						const t = p.arr || p.dep
 						const m = Math.round((t - now) / 60000)
 						const when = m <= 0 ? 'Now' : m < 60 ? `${m} min` : new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-						return `<li><span>${esc(T.stops[p.stop]?.n || p.stop)}</span><b>${when}</b></li>`
+						return `<li><span>${esc(T.stopName(p.stop) || p.stop)}</span><b>${when}</b></li>`
 					})
 					.join('')
 			: `<li class="none">No predictions right now</li>`
@@ -143,11 +155,12 @@ export class UI {
 		const cars = rec.carriages.map((c) => c.label).filter(Boolean)
 		const occ = rec.carriages.map((c) => c.occupancy_status).find((o) => o && o !== 'NO_DATA_AVAILABLE') || rec.occupancy
 		const rows = [
-			['Train', rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? [rec.tripName && `Train ${rec.tripName}`, rec.label && `${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}`].filter(Boolean).join(' · ') || '—' : rec.label ? `Car ${rec.label}` : '—'],
+			[rec.free ? 'Vehicle' : 'Train', isBus ? (rec.label ? `Bus ${rec.label}` : '—') : rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? [rec.tripName && `Train ${rec.tripName}`, rec.label && `${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}`].filter(Boolean).join(' · ') || '—' : rec.label ? `Car ${rec.label}` : '—'],
 			['Cars', cars.length ? ((cars.length > 4 || rec.kind === 'Green') && !isCR ? `${cars.length} · ${cars.join(' ')}` : `${cars.length}`) : '—'],
-			['Equipment', FLEET[rec.kind]],
+			['Equipment', FLEET[rec.model || rec.kind]],
 			['Speed', rec.status === 'STOPPED_AT' || mph < 1 ? 'Stopped' : `${mph} mph`],
 		]
+		if (rec.free) rows.splice(1, 1) // one vehicle: no car list
 		if (occ && OCC[occ]) rows.push(['Crowding', OCC[occ]])
 		if (rec.shape && rec.shape.at(rec.sDisp)[2] < -1.5) rows.push(['Where', 'In a tunnel'])
 		$('train-details').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')
@@ -202,7 +215,7 @@ void main(){ vec3 n = normalize(vN); float d = max(dot(n, uL), 0.0); o = vec4(vC
 		}
 		const gl = this.gl
 		if (!this.models[key]) {
-			const m = model === 'loco' ? locomotive(color) : model === 'cab' ? cabCar(color) : model === 'coach' ? coach(color) : transitCar(model, color)
+			const m = model === 'loco' ? locomotive(color) : model === 'cab' ? cabCar(color) : model === 'coach' ? coach(color) : model === 'Bus' ? bus(color) : model === 'SL' ? bus(color, 18.3, true) : model === 'Mattapan' ? pcc() : transitCar(model, color)
 			const vao = gl.createVertexArray()
 			gl.bindVertexArray(vao)
 			const vb = gl.createBuffer()

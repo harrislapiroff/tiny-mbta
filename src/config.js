@@ -68,7 +68,13 @@ export const LINE_STYLE = {
 }
 
 export const ROUTE_COLORS = {
-	Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C',
+	Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C', Mattapan: '#DA291C', Bus: '#FFC72C', SL: '#7C878E',
 }
-/** The line family a route id belongs to: Red, Orange, Blue, Green (any branch) or CR (any commuter rail line). */
-export const kindOf = (route) => (route?.startsWith('CR-') ? 'CR' : route?.startsWith('Green-') ? 'Green' : route)
+const RAPID = new Set(['Red', 'Orange', 'Blue'])
+/** The family a route id belongs to: Red, Orange, Blue, Green (any branch), CR (any commuter rail line), Mattapan, or Bus. */
+export const kindOf = (route) =>
+	route == null ? undefined : route.startsWith('CR-') ? 'CR' : route.startsWith('Green-') ? 'Green' : RAPID.has(route) || route === 'Mattapan' ? route : 'Bus'
+/** Silver Line routes carry numeric ids in the feed. */
+export const SILVER_LINE = { 741: 'SL1', 742: 'SL2', 743: 'SL3', 746: 'SLW', 749: 'SL5', 751: 'SL4' }
+/** What riders call a bus route: its number, or the Silver Line name. */
+export const busName = (route) => SILVER_LINE[route] || route

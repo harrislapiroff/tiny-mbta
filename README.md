@@ -1,8 +1,9 @@
 # Tiny MBTA
 
-A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commuter Rail train, running through a little 2.5D model of the city — in the spirit of [Tiny SFO](https://tinysfo.com).
+A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commuter Rail train, the Mattapan trolley and every bus, running through a little 2.5D model of the city — in the spirit of [Tiny SFO](https://tinysfo.com).
 
 - **Live trains** from the [MBTA V3 API](https://www.mbta.com/developers/v3-api), polled every 10 s (predictions every ~20 s). Between updates each train is moved along its track with an acceleration/cruise/braking profile that reaches each stop at the MBTA's own predicted arrival time, and dwells until the predicted departure.
+- **Buses and the Mattapan trolley** have no track in the model, so they glide between the positions they report (one report, about 10 s, behind) and are drawn at street level: a bus on a bridge or in a tunnel is drawn on the ground or water below. Buses outside the modelled area aren't shown. The panel's *Hide buses* button (or `?buses=0`) turns buses off and stops requesting them.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
 - **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
@@ -23,7 +24,7 @@ Pushes to `main` are tested, built and deployed to GitHub Pages by `.github/work
 
 ### The MBTA feed
 
-The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open): vehicles every 10 s, and predictions about every 20 s in batches of 60 trips. Without an API key the MBTA allows 20 requests per minute per IP, which one viewer stays under but several viewers behind one IP (an office, a kiosk) may not. To use a [key](https://api-v3.mbta.com/register), set `MBTA_API_KEY` when building (`MBTA_API_KEY=… npm run build`, or a repository variable of that name for the Pages workflow). The key ends up in the public bundle, so use one made for this site.
+The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open): vehicles every 10 s, and train predictions about every 20 s in batches of 60 trips. Bus predictions are fetched only for the selected bus. Without an API key the MBTA allows 20 requests per minute per IP, which one viewer stays under but several viewers behind one IP (an office, a kiosk) may not. To use a [key](https://api-v3.mbta.com/register), set `MBTA_API_KEY` when building (`MBTA_API_KEY=… npm run build`, or a repository variable of that name for the Pages workflow). The key ends up in the public bundle, so use one made for this site.
 
 ### URL options
 
@@ -32,6 +33,7 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 | `#lat,lon,zoom` | Opens at that view. The address bar keeps this up to date, so any view can be shared by copying the URL. |
 | `?sky=day`, `?sky=dusk`, `?sky=night` | Fixes the time of day. |
 | `?snapshot=1` | Dev builds only: replays a saved feed (`public/snapshot.json`), so it works without network access. |
+| `?buses=0` | Hides buses (the panel's toggle is remembered between visits). |
 | `?clean` | Hides the panel and zoom buttons, for screenshots. |
 | `?shadows=0` | Turns off building shadows. |
 
@@ -44,7 +46,7 @@ Arrow keys pan, `+` and `−` zoom, `0` returns to downtown, `Esc` deselects the
 - **Map data** comes from OpenStreetMap via OpenFreeMap's OpenMapTiles vector tiles (z14), turned by the scripts in `tools/data/` into 112 small region files (`public/map/*.bin`, ~8 MB in all, loaded nearest-first). Buildings carry OSM heights where known; elsewhere heights are estimated from footprint size. Small near-rectangular houses get gabled roofs; trees are scattered by rule (woods, parks, street trees along residential roads).
 - **Rendering** is hand-written WebGL 2. Geometry is meshed in Web Workers, then rendered once into a cache of 512 px tiles (4× MSAA, per-tile shadow maps, emissive and depth channels), so each frame only composites cached tiles and draws the trains. Tile depth is written back during compositing, so trains are hidden by the buildings in front of them and by the ground in tunnels.
 - **View**: an orthographic camera looking north and down at 45°. Zoom runs from the whole model fitting the screen to 4 CSS px per metre, as on Tiny SFO.
-- **Trains** are procedural low-poly models of each fleet (Red/Orange/Blue cars, articulated Green Line LRVs, bi-level coaches, cab cars and HSP46-style locomotives), placed car by car along the MBTA's route shapes. A height profile for each shape (tunnel / surface / bridge) is matched from OSM rail data.
+- **Trains** are procedural low-poly models of each fleet (Red/Orange/Blue cars, articulated Green Line LRVs, bi-level coaches, cab cars and HSP46-style locomotives, 40 ft and articulated Silver Line buses, the Mattapan PCC streetcar), placed car by car along the MBTA's route shapes. A height profile for each shape (tunnel / surface / bridge) is matched from OSM rail data.
 
 ### Rebuilding the map data
 

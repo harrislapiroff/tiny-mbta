@@ -79,6 +79,12 @@ async function boot() {
 	}
 	view.clamp()
 	trains.mapBounds = map.bounds
+	// buses can be hidden (the panel's toggle, remembered; or ?buses=0)
+	let buses = params.get('buses')
+	try {
+		buses ??= localStorage.getItem('tiny-mbta:buses')
+	} catch {}
+	trains.showBuses = buses !== '0'
 	if (params.has('clean')) for (const id of ['hud', 'zoom', 'panel-toggle']) document.getElementById(id).style.display = 'none'
 	overlay = new Overlay(document.getElementById('labels'), trains)
 	ui = new UI(trains, view)

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { project, unproject, LAT0, LON0, kindOf, hex } from '../src/config.js'
+import { project, unproject, LAT0, LON0, kindOf, busName, hex } from '../src/config.js'
 import { sunElevation, skyState } from '../src/sky.js'
 
 test('project puts the origin at the map centre, x east and y north', () => {
@@ -23,7 +23,15 @@ test('kindOf groups routes into line families', () => {
 	assert.equal(kindOf('Red'), 'Red')
 	assert.equal(kindOf('Green-E'), 'Green')
 	assert.equal(kindOf('CR-Fitchburg'), 'CR')
+	assert.equal(kindOf('Mattapan'), 'Mattapan')
+	assert.equal(kindOf('66'), 'Bus')
+	assert.equal(kindOf('741'), 'Bus')
 	assert.equal(kindOf(undefined), undefined)
+})
+
+test('busName gives Silver Line routes their names', () => {
+	assert.equal(busName('741'), 'SL1')
+	assert.equal(busName('66'), '66')
 })
 
 test('hex parses colours to 0–1 channels', () => {

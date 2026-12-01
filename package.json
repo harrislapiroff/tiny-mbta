@@ -1,7 +1,7 @@
 {
   "name": "tiny-mbta",
   "version": "1.0.0",
-  "description": "A tiny, live Boston: every MBTA subway, Green Line and commuter rail train in a 2.5D model of the city.",
+  "description": "A tiny, live Boston: every MBTA train, trolley and bus in a 2.5D model of the city.",
   "scripts": {
     "dev": "node tools/build.mjs --serve",
     "build": "node tools/build.mjs",
