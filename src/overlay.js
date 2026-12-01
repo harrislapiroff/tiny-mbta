@@ -1,0 +1,219 @@
+// Flat things drawn over the map on a 2D canvas: line routes (fading out as the real tracks become visible),
+// tunnels as dashed x-ray lines, station names and train labels.
+import { S, Cc } from './config.js'
+
+export class Overlay {
+	constructor(canvas, trains) {
+		this.c = canvas
+		this.ctx = canvas.getContext('2d')
+		this.trains = trains
+		this.build()
+	}
+	build() {
+		const T = this.trains
+		this.routes = []
+		const order = ['CR', 'Blue', 'Orange', 'Red']
+		const seen = new Set()
+		for (const [rid, r] of Object.entries(T.routes)) {
+			const pats = (r.patterns || []).filter((p) => p.typ === 1 && p.dir === 0)
+			const surface = new Path2D(), tunnel = new Path2D()
+			for (const p of pats) {
+				const sh = T.shapes.get(p.shape)
+				if (!sh || seen.has(sh.id)) continue
+				seen.add(sh.id)
+				let mode = null, prev = -1
+				// thin the polyline: keep points that bend the line or change level
+				const keep = [0]
+				for (let i = 1; i < sh.n - 1; i++) {
+					const a = keep[keep.length - 1]
+					const ax = sh.X[a], ay = sh.Y[a], bx = sh.X[i + 1], by = sh.Y[i + 1]
+					const L = Math.hypot(bx - ax, by - ay) || 1
+					const dev = Math.abs((sh.X[i] - ax) * (by - ay) - (sh.Y[i] - ay) * (bx - ax)) / L
+					if (dev > 2.5 || (sh.Z[i] < -1.5) !== (sh.Z[a] < -1.5)) keep.push(i)
+				}
+				keep.push(sh.n - 1)
+				for (const i of keep) {
+					const under = sh.Z[i] < -1.5
+					const u = sh.X[i], v = sh.Y[i] * S + Math.max(0, sh.Z[i]) * Cc
+					const path = under ? tunnel : surface
+					if (mode !== under) {
+						if (prev >= 0) {
+							const pu = sh.X[prev], pv = sh.Y[prev] * S + Math.max(0, sh.Z[prev]) * Cc
+							path.moveTo(pu, pv)
+						} else path.moveTo(u, v)
+						mode = under
+					}
+					path.lineTo(u, v)
+					prev = i
+				}
+			}
+			this.routes.push({ id: rid, kind: rid.startsWith('CR-') ? 'CR' : rid, color: r.color, surface, tunnel })
+		}
+		this.routes.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
+		this.stations = T.stations
+	}
+	resize(view) {
+		if (this.c.width !== view.pw || this.c.height !== view.ph) {
+			this.c.width = view.pw
+			this.c.height = view.ph
+		}
+	}
+	draw(view, screenTrains) {
+		const ctx = this.ctx
+		const dpr = view.dpr, sc = view.scale
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.clearRect(0, 0, this.c.width, this.c.height)
+		// route lines in plane coordinates
+		ctx.setTransform(dpr * sc, 0, 0, -dpr * sc, dpr * (view.W / 2 - view.cu * sc), dpr * (view.H / 2 + view.cv * sc))
+		ctx.lineCap = 'round'
+		ctx.lineJoin = 'round'
+		const far = Math.max(0, Math.min(1, (0.42 - sc) / 0.3))
+		const night = view.night
+		const b = this.trains.mapBounds
+		if (b) {
+			ctx.save()
+			ctx.beginPath()
+			ctx.rect(b.X0 + 400, b.Y0 * S + 400, b.X1 - b.X0 - 800, (b.Y1 - b.Y0) * S - 800)
+			ctx.clip()
+		}
+		if (far > 0.01) {
+			ctx.globalAlpha = far * 0.95
+			for (const r of this.routes) {
+				const w = r.kind === 'CR' ? 2.2 : 3.4
+				ctx.strokeStyle = night > 0.5 ? 'rgba(20,24,40,0.6)' : 'rgba(255,255,255,0.85)'
+				ctx.lineWidth = (w + 2.5) / sc
+				ctx.stroke(r.surface)
+				ctx.strokeStyle = r.color
+				ctx.lineWidth = w / sc
+				ctx.stroke(r.surface)
+			}
+		}
+		// tunnels: always, as a quiet dashed x-ray
+		ctx.globalAlpha = 0.42 + far * 0.45
+		ctx.setLineDash([6 / sc, 5 / sc])
+		for (const r of this.routes) {
+			if (r.kind === 'CR') continue
+			ctx.strokeStyle = r.color
+			ctx.lineWidth = (2.2 + far * 0.8) / sc
+			ctx.stroke(r.tunnel)
+		}
+		ctx.setLineDash([])
+		ctx.globalAlpha = 1
+		if (b) ctx.restore()
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+		// far out, trains become pills on the line so they can still be seen and tapped
+		const pill = Math.max(0, Math.min(1, (0.3 - sc) / 0.16))
+		if (pill > 0.01) {
+			ctx.lineCap = 'round'
+			for (const t of screenTrains) {
+				let dx = t.ex - t.sx, dy = t.ey - t.sy
+				const L = Math.hypot(dx, dy) || 1
+				const len = Math.max(6, Math.min(16, L))
+				dx = (dx / L) * len
+				dy = (dy / L) * len
+				const color = this.trains.colors[t.rec.kind]
+				const sel = this.trains.selected === t.rec.id
+				ctx.globalAlpha = pill * (t.ghost ? 0.85 : 1)
+				ctx.strokeStyle = '#fff'
+				ctx.lineWidth = sel ? 10 : 8.5
+				ctx.beginPath()
+				ctx.moveTo(t.sx, t.sy)
+				ctx.lineTo(t.sx + dx, t.sy + dy)
+				ctx.stroke()
+				ctx.strokeStyle = color
+				ctx.lineWidth = sel ? 7 : 5.5
+				ctx.stroke()
+				ctx.fillStyle = '#fff'
+				ctx.beginPath()
+				ctx.arc(t.sx, t.sy, 1.4, 0, Math.PI * 2)
+				ctx.fill()
+			}
+			ctx.globalAlpha = 1
+		}
+
+		// stations
+		const boxes = []
+		const fits = (x0, y0, x1, y1) => {
+			for (const b of boxes) if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) return false
+			boxes.push([x0, y0, x1, y1])
+			return true
+		}
+		// trains first so their labels win
+		const labelTrains = sc > 0.55
+		const trainLabels = []
+		for (const t of screenTrains) {
+			const rec = t.rec
+			const sel = this.trains.selected === rec.id
+			if (!labelTrains && !sel) continue
+			const text = rec.kind === 'CR' ? `${rec.tripName ? rec.tripName + ' · ' : ''}${rec.headsign || ''}` : rec.headsign || rec.route
+			if (!text) continue
+			trainLabels.push({ t, text, sel })
+		}
+		ctx.font = '600 11px Figtree, system-ui, sans-serif'
+		ctx.textBaseline = 'middle'
+		for (const { t, text, sel } of trainLabels) {
+			const x = t.sx, y = t.sy - 14 - Math.min(30, 4 * sc * 3)
+			const w = ctx.measureText(text).width + 18
+			if (x < -50 || x > view.W + 50 || y < -20 || y > view.H + 20) continue
+			if (!sel && !fits(x - w / 2, y - 9, x + w / 2, y + 9)) continue
+			const color = this.trains.colors[t.rec.kind]
+			ctx.globalAlpha = t.ghost && !sel ? 0.7 : 1
+			ctx.fillStyle = 'rgba(255,255,255,0.94)'
+			ctx.shadowColor = 'rgba(20,30,40,0.18)'
+			ctx.shadowBlur = 4
+			ctx.shadowOffsetY = 1
+			roundRect(ctx, x - w / 2, y - 9, w, 18, 9)
+			ctx.fill()
+			ctx.shadowColor = 'transparent'
+			ctx.fillStyle = color
+			ctx.beginPath()
+			ctx.arc(x - w / 2 + 9, y, 3.5, 0, Math.PI * 2)
+			ctx.fill()
+			ctx.fillStyle = '#222'
+			ctx.fillText(text, x - w / 2 + 15, y + 0.5)
+			if (sel) {
+				ctx.strokeStyle = color
+				ctx.lineWidth = 1.5
+				roundRect(ctx, x - w / 2, y - 9, w, 18, 9)
+				ctx.stroke()
+			}
+		}
+		ctx.globalAlpha = 1
+		// station names
+		const showRapid = sc > 0.07, showCR = sc > 0.3
+		if (showRapid) {
+			ctx.font = '500 11px Figtree, system-ui, sans-serif'
+			const list = this.stations.filter((s) => (s.rapid && showRapid) || (s.cr && showCR))
+			for (const s of list) {
+				const [x, y] = view.worldToScreen(s.x, s.y, 0)
+				if (x < -80 || x > view.W + 80 || y < -20 || y > view.H + 20) continue
+				const big = s.rapid
+				const r = big ? 3.2 : 2.6
+				const w = ctx.measureText(s.name).width
+				const tx = x + r + 4
+				if (!fits(x - r - 1, y - 7, tx + w + 2, y + 7)) continue
+				ctx.fillStyle = '#fff'
+				ctx.strokeStyle = night > 0.5 ? 'rgba(40,46,60,0.9)' : '#3b4a57'
+				ctx.lineWidth = 1.6
+				ctx.beginPath()
+				ctx.arc(x, y, r, 0, Math.PI * 2)
+				ctx.fill()
+				ctx.stroke()
+				ctx.lineWidth = 3
+				ctx.strokeStyle = night > 0.5 ? 'rgba(14,18,32,0.75)' : 'rgba(255,255,255,0.88)'
+				ctx.strokeText(s.name, tx, y + 0.5)
+				ctx.fillStyle = night > 0.5 ? '#e8edf1' : '#2b3742'
+				ctx.fillText(s.name, tx, y + 0.5)
+			}
+		}
+	}
+}
+function roundRect(ctx, x, y, w, h, r) {
+	ctx.beginPath()
+	ctx.moveTo(x + r, y)
+	ctx.arcTo(x + w, y, x + w, y + h, r)
+	ctx.arcTo(x + w, y + h, x, y + h, r)
+	ctx.arcTo(x, y + h, x, y, r)
+	ctx.arcTo(x, y, x + w, y, r)
+	ctx.closePath()
+}

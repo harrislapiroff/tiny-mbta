@@ -1,0 +1,425 @@
+// All GLSL for the map. Tiles are rendered once into a cache with these, then composited every frame.
+import { S, Cc, SUN } from './config.js'
+
+const f = (x) => x.toFixed(6)
+export const COMMON = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+const float SN = ${f(S)};
+const float CS = ${f(Cc)};
+const vec3 SUN = vec3(${f(SUN[0])}, ${f(SUN[1])}, ${f(SUN[2])});
+uniform vec3 uBlock;      // block origin relative to the reference point
+uniform vec3 uProj;       // clip scale: x, y, depth
+uniform float uDepthOff;  // reference depth minus mid depth
+uniform vec2 uCenter;     // tile centre offset in (u, v) from the reference point
+uniform mat4 uLight;      // relative position -> light clip
+uniform vec3 uRef;        // reference point in world metres
+uniform float uPpm;       // device pixels per metre in the target
+vec4 projectRel(vec3 pr) {
+	float u = pr.x - uCenter.x, v = pr.y * SN + pr.z * CS - uCenter.y, d = pr.y * CS - pr.z * SN + uDepthOff;
+	return vec4(u * uProj.x, v * uProj.y, d * uProj.z, 1.0);
+}
+`
+
+const LIGHTING = /* glsl */ `
+uniform highp sampler2D uShadow;
+uniform float uShadowOn;
+uniform vec2 uShadowTexel;
+in vec4 vLight;
+float unpackD(vec4 c) { return dot(c.rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)); }
+float sampleD(vec2 uv) { return unpackD(texture(uShadow, uv)); }
+float cmp(vec2 uv, float z) {
+	// bilinear PCF over the four nearest texels
+	vec2 st = uv / uShadowTexel - 0.5;
+	vec2 f = fract(st);
+	vec2 b = (floor(st) + 0.5) * uShadowTexel;
+	float a = step(z, sampleD(b));
+	float c = step(z, sampleD(b + vec2(uShadowTexel.x, 0.0)));
+	float d = step(z, sampleD(b + vec2(0.0, uShadowTexel.y)));
+	float e = step(z, sampleD(b + uShadowTexel));
+	return mix(mix(a, c, f.x), mix(d, e, f.x), f.y);
+}
+float shadowAt(vec4 lc, float bias) {
+	if (uShadowOn < 0.5) return 1.0;
+	vec3 p = lc.xyz / lc.w * 0.5 + 0.5;
+	if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
+	float z = p.z - bias;
+	vec2 t = uShadowTexel;
+	float s = cmp(p.xy, z) * 2.0;
+	s += cmp(p.xy + vec2(1.3, 0.4) * t, z);
+	s += cmp(p.xy + vec2(-1.3, -0.4) * t, z);
+	s += cmp(p.xy + vec2(-0.4, 1.3) * t, z);
+	s += cmp(p.xy + vec2(0.4, -1.3) * t, z);
+	return s / 6.0;
+}
+vec3 light(vec3 n, float sh) {
+	float ndl = max(dot(n, SUN), 0.0);
+	vec3 sky = vec3(0.56, 0.60, 0.71), bounce = vec3(0.60, 0.56, 0.52);
+	vec3 amb = mix(bounce, sky, n.z * 0.5 + 0.5);
+	return amb + vec3(1.0, 0.95, 0.85) * 0.74 * ndl * sh;
+}
+vec4 packD(float d) { vec3 e = fract(d * vec3(1.0, 255.0, 65025.0)); e.xy -= e.yz / 255.0; return vec4(e, 1.0); }
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p), f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+}
+layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oEmit;
+`
+
+// ---------------------------------------------------------------- ground polygons
+export const GROUND_VS = COMMON + /* glsl */ `
+in vec3 aPos;
+out vec4 vLight;
+out vec2 vWorld;
+flat out int vCls;
+void main() {
+	vCls = int(aPos.z + 0.5);
+	vec3 pr = vec3(aPos.xy, 0.0) + uBlock;
+	vWorld = pr.xy + uRef.xy;
+	vLight = uLight * vec4(pr, 1.0);
+	gl_Position = projectRel(pr);
+}`
+export const GROUND_FS = COMMON + LIGHTING + /* glsl */ `
+uniform vec3 uGColor[26];
+uniform vec2 uGStyle[26]; // noise, kind (0 plain, 1 water, 2 pitch, 3 wood, 4 grass)
+in vec2 vWorld;
+flat in int vCls;
+void main() {
+	vec3 c = uGColor[vCls];
+	float uNoise = uGStyle[vCls].x;
+	int uKind = int(uGStyle[vCls].y);
+	float big = vnoise(vWorld / 70.0) - 0.5, mid = vnoise(vWorld / 14.0) - 0.5, fine = vnoise(vWorld / 2.3) - 0.5;
+	float detail = clamp((uPpm - 0.6) / 2.0, 0.0, 1.0);
+	c *= 1.0 + uNoise * (big * 1.0 + mid * 0.7 + fine * 0.5 * detail);
+	if (uKind == 1) {
+		float w = vnoise(vec2(vWorld.x / 9.0, vWorld.y / 2.2)) - 0.5;
+		c *= 1.0 + 0.05 * w * detail;
+	} else if (uKind == 2) {
+		c *= 1.0 + 0.05 * (step(0.5, fract(vWorld.x / 9.0)) - 0.5);
+	} else if (uKind == 3) {
+		c *= 1.0 - 0.12 * smoothstep(0.35, 0.7, vnoise(vWorld / 6.0));
+	}
+	float sh = shadowAt(vLight, 0.0006);
+	oColor = vec4(c * light(vec3(0, 0, 1), sh) / 1.02, 1.0);
+	oEmit = vec4(0.0);
+}`
+
+// ---------------------------------------------------------------- roads, rails, paths: one capsule per segment
+export const LINE_VS = COMMON + /* glsl */ `
+in vec2 aCorner;           // x: 0 at A, 1 at B; y: side -1/1
+in vec3 iA;
+in vec3 iB;
+in float iD0;
+in float iCls;
+uniform vec4 uStyle[24];   // casing width, fill width, kind, min px
+uniform int uMode;         // 0 casing, 1 fill, 2 shadow
+out vec4 vLight;
+out vec4 vSeg;             // s (across), t (along), len, half width
+out float vD;
+flat out int vCls;
+flat out int vKind;
+flat out int vCaps;
+void main() {
+	int cls = int(mod(iCls, 256.0));
+	vCaps = int(floor(iCls / 65536.0));
+	vec4 st = uStyle[cls];
+	float w = uMode == 0 ? st.x : st.y;
+	vCls = cls;
+	vKind = int(st.z);
+	if (w <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+	w = max(w, st.w / max(uPpm, 1e-3));
+	vec2 d = iB.xy - iA.xy;
+	float len = length(d);
+	vec2 dir = len > 1e-4 ? d / len : vec2(1, 0);
+	vec2 nrm = vec2(-dir.y, dir.x);
+	float h = w * 0.5 + 1.0 / max(uPpm, 1e-3);
+	float t = aCorner.x < 0.5 ? -h : len + h;
+	vec3 base = aCorner.x < 0.5 ? iA : iB;
+	vec3 p = base + vec3(dir * (aCorner.x < 0.5 ? -h : h) + nrm * aCorner.y * h, uMode == 1 && base.z > 0.05 ? 0.12 : 0.0);
+	vSeg = vec4(aCorner.y * h, t, len, w * 0.5);
+	vD = iD0 + t;
+	vec3 pr = p + uBlock;
+	vLight = uLight * vec4(pr + vec3(0.0, 0.0, 0.6), 1.0);
+	gl_Position = uMode == 2 ? uLight * vec4(pr, 1.0) : projectRel(pr);
+}`
+export const LINE_FS = COMMON + LIGHTING + /* glsl */ `
+uniform vec3 uFill[24];
+uniform vec3 uCasing[24];
+uniform int uMode;
+in vec4 vSeg;
+in float vD;
+flat in int vCls;
+flat in int vKind;
+flat in int vCaps;
+float band(float x, float a, float b, float aa) { return smoothstep(a - aa, a + aa, x) * (1.0 - smoothstep(b - aa, b + aa, x)); }
+void main() {
+	float s = vSeg.x, t = vSeg.y, len = vSeg.z, hw = vSeg.w;
+	if ((t < 0.0 && (vCaps & 1) == 0) || (t > len && (vCaps & 2) == 0)) discard;
+	float d = t < 0.0 ? length(vec2(t, s)) : t > len ? length(vec2(t - len, s)) : abs(s);
+	float px = 1.0 / max(uPpm, 1e-3);
+	float cov = clamp((hw - d) / px + 0.5, 0.0, 1.0);
+	if (cov <= 0.0) discard;
+	if (uMode == 2) { oColor = packD(gl_FragCoord.z); oEmit = vec4(0.0); return; }
+	vec3 c = uMode == 0 ? uCasing[vCls] : uFill[vCls];
+	float as = abs(s);
+	float detail = clamp((uPpm - 1.2) / 2.0, 0.0, 1.0);
+	float aa = px * 0.7;
+	if (uMode == 1) {
+		if (vKind == 0) {
+			// asphalt grain
+			c *= 1.0 + 0.05 * (hash12(floor(vec2(vD, s) * 3.0)) - 0.5) * detail;
+			if (hw > 5.5) {
+				float dash = step(fract(vD / 9.0), 0.45);
+				if (hw > 7.0) {
+					// lane lines every 3.6 m from the centre, dashed; solid edges
+					float lane = abs(fract(as / 3.6 + 0.5) - 0.5) * 3.6;
+					float m = (1.0 - smoothstep(0.08, 0.08 + aa, lane)) * dash * step(1.0, as) * step(as, hw - 1.2);
+					m = max(m, band(as, hw - 0.75, hw - 0.6, aa));
+					c = mix(c, vec3(0.93, 0.93, 0.9), m * detail * 0.85);
+				} else {
+					float y = band(as, 0.07, 0.2, aa);
+					c = mix(c, vec3(0.93, 0.78, 0.3), y * detail);
+				}
+			}
+		} else if (vKind == 1) {
+			vec3 ballast = c;
+			float sleeper = band(fract(vD / 0.68) * 0.68, 0.0, 0.26, aa) * step(as, 1.3);
+			c = mix(ballast, vec3(0.42, 0.35, 0.3), sleeper * detail);
+			float rail = band(as, 0.66, 0.79, aa);
+			c = mix(c, vec3(0.78, 0.79, 0.8), rail * smoothstep(1.5, 4.0, uPpm));
+		} else if (vKind == 4) {
+			if (hw > 15.0) {
+				float m = band(as, hw - 1.6, hw - 0.8, aa) + step(as, 0.5) * step(fract(vD / 60.0), 0.5);
+				c = mix(c, vec3(0.92), clamp(m, 0.0, 1.0) * 0.9);
+			} else {
+				c = mix(c, vec3(0.92, 0.78, 0.25), band(as, 0.0, 0.18, aa));
+			}
+		} else if (vKind == 5) {
+			c = mix(c, vec3(0.95, 0.82, 0.25), band(as, hw - 0.4, hw, aa) * detail);
+		} else if (vKind == 3) {
+			c *= 1.0 + 0.04 * (vnoise(vec2(vD, s) * 1.5) - 0.5);
+		}
+	} else if (vKind == 0) {
+		// sidewalk slabs and kerb
+		float slab = band(fract(vD / 1.6) * 1.6, 0.0, 0.05, aa) * detail;
+		c *= 1.0 - 0.05 * slab;
+		c *= 1.0 - 0.12 * band(as, hw - 0.25, hw, aa) * 0.0;
+	}
+	float sh = shadowAt(vLight, 0.0008);
+	oColor = vec4(c * light(vec3(0, 0, 1), sh) / 1.02, cov);
+	oEmit = vec4(0.0);
+}`
+
+// ---------------------------------------------------------------- buildings, bridges, rooftop plant
+export const MESH_VS = COMMON + /* glsl */ `
+in vec3 aPos;
+in vec4 aNrm;      // xyz normal, w material
+in vec4 aCol;      // rgb, a random
+in vec2 aUV;       // decimetres: along wall, height
+out vec4 vLight;
+out vec3 vN;
+out vec3 vCol;
+out vec2 vUV;
+out vec2 vWorld;
+flat out int vMat;
+flat out float vRnd;
+uniform int uShadowPass;
+void main() {
+	vec3 pr = aPos + uBlock;
+	vN = aNrm.xyz;
+	vMat = int(aNrm.w * 127.0 + 0.5);
+	vCol = aCol.rgb;
+	vRnd = aCol.a;
+	vUV = aUV / 10.0;
+	vWorld = pr.xy + uRef.xy;
+	vLight = uLight * vec4(pr + vN * 0.08, 1.0);
+	gl_Position = uShadowPass == 1 ? uLight * vec4(pr, 1.0) : projectRel(pr);
+}`
+export const MESH_FS = COMMON + LIGHTING + /* glsl */ `
+in vec3 vN;
+in vec3 vCol;
+in vec2 vUV;
+in vec2 vWorld;
+flat in int vMat;
+flat in float vRnd;
+uniform int uShadowPass;
+void main() {
+	if (uShadowPass == 1) { oColor = packD(gl_FragCoord.z); oEmit = vec4(0.0); return; }
+	vec3 n = normalize(vN);
+	vec3 c = vCol;
+	float emit = 0.0;
+	float detail = clamp((uPpm - 0.9) / 1.6, 0.0, 1.0);
+	float px = 1.0 / max(uPpm, 1e-3);
+	if (vMat == 1 || vMat == 2) {
+		float z = vUV.y;
+		// a little grime at the base, a lighter cornice at the top of each floor
+		c *= mix(0.84, 1.0, smoothstep(0.0, 3.5, z));
+		float floorH = vMat == 2 ? 3.9 : 3.3;
+		float fl = floor(z / floorH);
+		float fz = z - fl * floorH;
+		float win = 0.0;
+		vec2 cell;
+		if (vMat == 2) {
+			float glass = smoothstep(0.85 - px, 0.85 + px, fz) * (1.0 - smoothstep(floorH - 0.25 - px, floorH - 0.25 + px, fz));
+			float mull = abs(fract(vUV.x / 1.55) - 0.5) * 1.55;
+			win = glass * smoothstep(0.04, 0.04 + px, mull);
+			cell = vec2(floor(vUV.x / 6.2), fl);
+		} else {
+			float sp = 2.7;
+			float wx = abs(fract(vUV.x / sp) - 0.5) * sp;
+			win = (1.0 - smoothstep(0.62 - px * 0.7, 0.62 + px * 0.7, wx)) * smoothstep(0.95 - px, 0.95 + px, fz) * (1.0 - smoothstep(2.55 - px, 2.55 + px, fz));
+			win *= step(1.0, z);
+			cell = vec2(floor(vUV.x / sp), fl);
+		}
+		float r = hash12(cell + vRnd * 113.0);
+		vec3 glassCol = mix(vec3(0.27, 0.33, 0.41), vec3(0.55, 0.65, 0.76), clamp(0.25 + 0.5 * n.x * -0.5 + r * 0.25, 0.0, 1.0));
+		c = mix(c, glassCol, win * detail * (vMat == 2 ? 0.8 : 0.9));
+		emit = win * step(r, 0.36 + 0.2 * vRnd) * (0.55 + 0.45 * hash12(cell.yx + 7.0));
+		// far out, windows are smaller than a pixel: glow with their average instead
+		vec2 big = floor(vec2(vUV.x / 2.7, z / (vMat == 2 ? 3.9 : 3.3)));
+		float far = step(0.7 - 0.15 * vRnd, hash12(big + vRnd * 31.0)) * 0.3 * step(1.0, z) * (1.0 - smoothstep(-0.2, 0.6, n.z));
+		emit = mix(far, emit, detail);
+	} else if (vMat == 4) {
+		// shingle courses
+		float course = abs(fract(dot(vWorld, normalize(n.xy + 1e-4)) / 0.55) - 0.5);
+		c *= 1.0 - 0.06 * smoothstep(0.3, 0.5, course) * detail;
+		c *= 0.94 + 0.12 * vnoise(vWorld / 3.0);
+	} else if (vMat == 0) {
+		c *= 0.96 + 0.08 * vnoise(vWorld / 4.0);
+	} else if (vMat == 3) {
+		c *= mix(0.8, 1.0, smoothstep(0.0, 2.5, vUV.y));
+	}
+	float sh = shadowAt(vLight, 0.0005);
+	vec3 L = light(n, sh);
+	// soft wrap so shaded walls keep some form
+	oColor = vec4(c * L / 1.02, 1.0);
+	oEmit = vec4(emit, 0.0, 0.0, 0.0);
+}`
+
+// ---------------------------------------------------------------- trees: lit sphere impostors with leafy edges
+export const TREE_VS = COMMON + /* glsl */ `
+in vec4 iTree; // x, y, radius, kind + random
+uniform int uShadowPass;
+uniform float uShadowPpm;
+out vec4 vLight;
+out vec3 vCenter;
+out float vR;
+out float vKindR;
+void main() {
+	float r = iTree.z * 1.05;
+	float trunk = 1.4 + r * 0.6;
+	vec3 pr = vec3(iTree.xy, trunk + r) + uBlock;
+	vCenter = pr;
+	vR = r;
+	vKindR = iTree.w;
+	vLight = uLight * vec4(pr, 1.0);
+	if (uShadowPass == 1) {
+		gl_Position = uLight * vec4(pr, 1.0);
+		gl_PointSize = max(1.0, 2.0 * r * uShadowPpm);
+	} else {
+		gl_Position = projectRel(pr);
+		gl_PointSize = max(1.5, 2.0 * r * uPpm * 1.06);
+	}
+}`
+export const TREE_FS = COMMON + LIGHTING + /* glsl */ `
+in vec3 vCenter;
+in float vR;
+in float vKindR;
+uniform int uShadowPass;
+void main() {
+	vec2 pc = gl_PointCoord * 2.0 - 1.0;
+	pc.y = -pc.y;
+	float kind = floor(vKindR), rnd = fract(vKindR);
+	float ang = atan(pc.y, pc.x);
+	float lobes = 0.88 + 0.07 * sin(ang * 5.0 + rnd * 20.0) + 0.05 * sin(ang * 9.0 + rnd * 7.0);
+	float rr = length(pc) / lobes;
+	float px = 2.0 / max(2.0 * vR * uPpm, 1.0);
+	float cov = clamp((1.0 - rr) / px + 0.5, 0.0, 1.0);
+	if (uShadowPass == 1) { if (rr > 1.0) discard; oColor = packD(gl_FragCoord.z); oEmit = vec4(0.0); gl_FragDepth = gl_FragCoord.z; return; }
+	if (cov <= 0.0) discard;
+	float nz = sqrt(max(0.0, 1.0 - min(rr, 1.0) * min(rr, 1.0)));
+	// view space -> world: right (1,0,0), up (0,SN,CS), toward camera (0,-CS,SN)
+	vec3 n = normalize(vec3(pc.x, pc.y * SN - nz * CS, pc.y * CS + nz * SN));
+	// clumpy leaves
+	float leaf = vnoise(pc * 3.2 + rnd * 40.0) - 0.5;
+	n = normalize(n + vec3(leaf * 0.5, leaf * 0.35, 0.0));
+	vec3 base = kind < 0.5 ? vec3(0.33, 0.52, 0.27) : kind < 1.5 ? vec3(0.40, 0.60, 0.30) : kind < 2.5 ? vec3(0.50, 0.58, 0.32) : vec3(0.43, 0.62, 0.31);
+	base *= 0.86 + 0.28 * rnd;
+	vec3 wp = vCenter + n * vR;
+	vec4 lc = uLight * vec4(wp, 1.0);
+	float sh = shadowAt(lc, 0.0012);
+	vec3 c = base * light(n, sh) * (0.8 + 0.3 * smoothstep(-0.6, 0.8, n.z));
+	oColor = vec4(c, cov);
+	oEmit = vec4(0.0);
+	float d = (vCenter.y * CS - vCenter.z * SN + uDepthOff - nz * vR) * uProj.z;
+	gl_FragDepth = d * 0.5 + 0.5;
+}`
+
+// ---------------------------------------------------------------- night lights (into the emissive target only)
+export const GLOW_VS = COMMON + /* glsl */ `
+in vec4 iGlow;
+void main() {
+	vec3 pr = vec3(iGlow.xy, iGlow.z + 0.3) + uBlock;
+	gl_Position = projectRel(pr);
+	gl_PointSize = max(2.0, (iGlow.w > 0.5 ? 18.0 : 14.0) * uPpm);
+}`
+export const GLOW_FS = /* glsl */ `#version 300 es
+precision highp float;
+layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oEmit;
+void main() {
+	vec2 pc = gl_PointCoord * 2.0 - 1.0;
+	float r = dot(pc, pc);
+	if (r > 1.0) discard;
+	float g = (1.0 - r) * (1.0 - r);
+	oColor = vec4(0.0);
+	oEmit = vec4(g * 0.55 + smoothstep(0.03, 0.0, r) * 0.6, 0.0, 0.0, 0.0);
+}`
+
+// ---------------------------------------------------------------- composite cached tiles onto the screen
+export const COMP_VS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 aCorner;
+uniform vec4 uRect;   // clip-space rect: x0, y0, x1, y1
+uniform vec4 uWorld;  // world (u,v) of the tile: u0, v0, u1, v1
+out vec2 vUV;
+out vec2 vUVW;
+void main() {
+	vUV = aCorner;
+	vUVW = mix(uWorld.xy, uWorld.zw, aCorner);
+	gl_Position = vec4(mix(uRect.xy, uRect.zw, aCorner), 0.0, 1.0);
+}`
+export const COMP_FS = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uColor;
+uniform sampler2D uEmit;
+uniform highp sampler2D uDepth;
+uniform float uHasDepth;
+uniform vec3 uTint;
+uniform vec3 uFog;
+uniform float uNight;
+uniform vec4 uBounds;  // u0, v0, u1, v1 of the map
+uniform vec2 uDepthMap; // ground depth = (v / SN) * CS: clip z = v * a + b
+in vec2 vUV;
+in vec2 vUVW;
+out vec4 o;
+void main() {
+	vec3 c = texture(uColor, vUV).rgb;
+	float e = texture(uEmit, vUV).r;
+	vec3 col = c * uTint + e * vec3(1.0, 0.78, 0.47) * uNight * 1.35;
+	// fade out at the edges of the model
+	vec2 dl = vUVW - uBounds.xy, dh = uBounds.zw - vUVW;
+	float edge = min(min(dl.x, dh.x), min(dl.y, dh.y));
+	float k = smoothstep(0.0, 900.0, edge);
+	col = mix(uFog, col, k);
+	o = vec4(col, 1.0);
+	if (uHasDepth > 0.5) gl_FragDepth = texture(uDepth, vUV).r;
+	else gl_FragDepth = (vUVW.y * uDepthMap.x + uDepthMap.y) * 0.5 + 0.5;
+}`
