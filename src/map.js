@@ -1,9 +1,10 @@
 // The static map: block geometry (meshed in workers) rendered once into cached tiles, composited every frame.
 import { program, buffer } from './gl.js'
-import { S, Cc, SUN, GROUND_CLASSES, GROUND_STYLE, LINE_CLASSES, LINE_STYLE, LAND, hex } from './config.js'
+import { S, Cc, SUN, GROUND_CLASSES, GROUND_STYLE, LINE_CLASSES, LINE_STYLE, LINE_MARKING, LAND, hex } from './config.js'
 import * as SH from './shaders.js'
 
 const TILE = 512
+const LINE_STRIDE = 44 // bytes per line segment instance: see LINE_FLOATS in mesher.worker.js
 export const DEPTH_MIN = -10500, DEPTH_MAX = 10500 // world depth range (metres along the view ray)
 const DMID = (DEPTH_MIN + DEPTH_MAX) / 2, DHALF = (DEPTH_MAX - DEPTH_MIN) / 2
 
@@ -142,12 +143,14 @@ export class MapRenderer {
 		this.lineStyle = new Float32Array(24 * 4)
 		this.lineFill = new Float32Array(24 * 3)
 		this.lineCase = new Float32Array(24 * 3)
+		this.lineMark = new Float32Array(24)
 		LINE_CLASSES.forEach((n, i) => {
 			const s = LINE_STYLE[n]
 			const minPx = s[4] === 0 || s[4] === 1 ? (s[5] >= 5 ? 1.3 : 0.7) : s[4] === 2 ? 0.8 : 0
 			this.lineStyle.set([s[0], s[2], s[4], minPx], i * 4)
 			this.lineFill.set(hex(s[3]), i * 3)
 			this.lineCase.set(hex(s[1]), i * 3)
+			this.lineMark[i] = LINE_MARKING[n] || 0
 		})
 		this.lineOrder = LINE_CLASSES.map((n, i) => [i, LINE_STYLE[n][5]]).sort((a, b) => a[1] - b[1]).map((x) => x[0])
 		this.groundCol = GROUND_CLASSES.map((c) => hex(GROUND_STYLE[c][0]))
@@ -237,11 +240,12 @@ export class MapRenderer {
 			[a.iB, 3, 12],
 			[a.iD0, 1, 24],
 			[a.iCls, 1, 28],
+			[a.iJ, 3, 32],
 		]
 		for (const [loc, n, off] of L) {
 			if (loc === undefined) continue
 			gl.enableVertexAttribArray(loc)
-			gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 32, off)
+			gl.vertexAttribPointer(loc, n, gl.FLOAT, false, LINE_STRIDE, off)
 			gl.vertexAttribDivisor(loc, 1)
 		}
 		g.lranges = r.lines.ranges
@@ -565,6 +569,7 @@ export class MapRenderer {
 			gl.uniform4fv(prog.u.uStyle, this.lineStyle)
 			gl.uniform3fv(prog.u.uFill, this.lineFill)
 			gl.uniform3fv(prog.u.uCasing, this.lineCase)
+			gl.uniform1fv(prog.u.uMark, this.lineMark)
 			gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE)
 			for (const mode of [0, 1]) {
 				gl.uniform1i(prog.u.uMode, mode)
@@ -611,6 +616,7 @@ export class MapRenderer {
 		gl.uniform4fv(prog.u.uStyle, this.lineStyle)
 		gl.uniform3fv(prog.u.uFill, this.lineFill)
 		gl.uniform3fv(prog.u.uCasing, this.lineCase)
+			gl.uniform1fv(prog.u.uMark, this.lineMark)
 		if (!shadow) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE)
 		for (const mode of shadow ? [] : [0, 1]) {
 			gl.uniform1i(prog.u.uMode, mode)
@@ -671,11 +677,12 @@ export class MapRenderer {
 		gl.bindBuffer(gl.ARRAY_BUFFER, g.lvb)
 		// instanced attributes need a base offset: rebind pointers at the range start
 		const P = this.P.line.a
-		const off = r[1] * 32
-		gl.vertexAttribPointer(P.iA, 3, gl.FLOAT, false, 32, off)
-		gl.vertexAttribPointer(P.iB, 3, gl.FLOAT, false, 32, off + 12)
-		gl.vertexAttribPointer(P.iD0, 1, gl.FLOAT, false, 32, off + 24)
-		gl.vertexAttribPointer(P.iCls, 1, gl.FLOAT, false, 32, off + 28)
+		const off = r[1] * LINE_STRIDE
+		gl.vertexAttribPointer(P.iA, 3, gl.FLOAT, false, LINE_STRIDE, off)
+		gl.vertexAttribPointer(P.iB, 3, gl.FLOAT, false, LINE_STRIDE, off + 12)
+		gl.vertexAttribPointer(P.iD0, 1, gl.FLOAT, false, LINE_STRIDE, off + 24)
+		gl.vertexAttribPointer(P.iCls, 1, gl.FLOAT, false, LINE_STRIDE, off + 28)
+		if (P.iJ !== undefined) gl.vertexAttribPointer(P.iJ, 3, gl.FLOAT, false, LINE_STRIDE, off + 32)
 		gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, r[2])
 	}
 

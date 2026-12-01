@@ -1,9 +1,9 @@
 // Builds GPU-ready geometry for one map block. Runs in a worker so meshing never stalls a frame.
 import earcut from 'earcut'
-import { LINE_CLASSES, LINE_STYLE } from './config.js'
+import { LINE_CLASSES, LINE_STYLE, LINE_MARKING, JUNCTION_ROADS } from './config.js'
 
 const Q = 0.25 // metres per stored unit
-const BRIDGE = 1
+const BRIDGE = 1, ONEWAY = 8 // line flags (stage2.py): one-way lines run the way their traffic does
 
 const hexb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
 const pal = (list) => list.map(hexb)
@@ -14,11 +14,13 @@ const GLASS = pal(['#9db3c4', '#a9bccb', '#8ea5b8', '#b4c2cc', '#90a8b5'])
 const WARE = pal(['#d9d5cc', '#cdc7bb', '#d3cfc6', '#c5c3be'])
 const ROOF_FLAT = pal(['#e8e5de', '#dedbd4', '#d4d2cd', '#cbcdcd', '#e2ddd2', '#c7c9cb'])
 const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '#77706a', '#8a8e93'])
-const CONCRETE = hexb('#c9c3b8')
+const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9')
 const PLATFORM = hexb('#d7d3cb')
 
-// Lines are written as per-segment instances: a(xyz) b(xyz) along-distance packed-class
-const LINE_FLOATS = 8
+// Lines are written as per-segment instances: a(xyz) b(xyz) along-distance packed-class, then the stretch of the
+// line (as along-distances) between the junctions behind and ahead, where lane markings may be drawn, and for one
+// side of a divided road, half the distance to the other side (positive if that is on the left of A→B)
+const LINE_FLOATS = 11
 
 // Mesh vertex: pos f32x3 | normal i8x3 + material u8 | colour u8x4 | uv i16x2  (24 bytes)
 class MeshBuilder {
@@ -321,35 +323,73 @@ function gable(mb, p0, p1, r, eave, top, mat, col, a) {
 	mb.tri(a0, a1, a2)
 }
 
-function bridgeParts(mb, pts, half, lod) {
-	// deck sides and piers
+// A bridge: the deck as one continuous ribbon (the road drawn on top is separate rectangles, which leave wedges
+// open on the outside of every bend), its sides, parapets and piers.
+// `covered(x, y, z)` says whether a point lies on some other bridge's deck: where two spans merge or run side by
+// side, no parapet is built between them.
+function bridgeParts(mb, pts, half, lod, deckCol, parapet, covered) {
+	const n = pts.length
+	if (n < 2) return
+	// edge points, mitred at each vertex so neighbouring segments share them
+	const L = [], R = [], nrm = []
+	for (let k = 0; k < n; k++) {
+		const a = pts[Math.max(0, k - 1)], b = pts[k], c = pts[Math.min(n - 1, k + 1)]
+		let ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1]
+		const ul = Math.hypot(ux, uy), vl = Math.hypot(vx, vy)
+		if (ul > 1e-6) (ux /= ul), (uy /= ul)
+		else (ux = vx / (vl || 1)), (uy = vy / (vl || 1))
+		if (vl > 1e-6) (vx /= vl), (vy /= vl)
+		else (vx = ux), (vy = uy)
+		let tx = ux + vx, ty = uy + vy
+		const tl = Math.hypot(tx, ty)
+		if (tl < 1e-3) (tx = ux), (ty = uy)
+		else (tx /= tl), (ty /= tl)
+		// the mitre lengthens the offset on a bend (within reason: a hairpin would send it off to infinity)
+		const m = half / Math.max(0.5, tx * ux + ty * uy)
+		const nx = -ty, ny = tx // left of travel
+		nrm.push([nx, ny])
+		L.push([b[0] + nx * m, b[1] + ny * m])
+		R.push([b[0] - nx * m, b[1] - ny * m])
+	}
+	const quad2 = (A, B, C, D, nx, ny, nz, col) => {
+		// both windings: these are seen from either side
+		mb.grow(4, 12)
+		const q = [A, B, C, D].map((p) => mb.v(p[0], p[1], p[2], nx, ny, nz, 3, col, 0, p[0], p[1]))
+		mb.quad(q[0], q[1], q[2], q[3])
+		mb.quad(q[0], q[3], q[2], q[1])
+	}
+	const SKIRT = 1.1, T = 0.3
 	let dist = 0, nextPier = 14
-	for (let k = 0; k < pts.length - 1; k++) {
+	for (let k = 0; k < n - 1; k++) {
 		const [x0, y0, z0] = pts[k], [x1, y1, z1] = pts[k + 1]
-		const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy)
-		if (L < 0.01) continue
-		const nx = dy / L, ny = -dx / L
+		const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy)
+		if (len < 0.01) continue
 		if (z0 > 0.4 || z1 > 0.4) {
+			// deck, a touch below the road surface drawn over it
+			quad2([...L[k], z0 - 0.06], [...R[k], z0 - 0.06], [...R[k + 1], z1 - 0.06], [...L[k + 1], z1 - 0.06], 0, 0, 1, deckCol)
 			for (const side of [1, -1]) {
-				const ox = nx * half * side, oy = ny * half * side
-				mb.grow(4, 6)
-				const t = 1.1
-				const a0 = mb.v(x0 + ox, y0 + oy, Math.max(0, z0 - t), nx * side, ny * side, 0, 3, CONCRETE, 0, dist, z0)
-				const a1 = mb.v(x1 + ox, y1 + oy, Math.max(0, z1 - t), nx * side, ny * side, 0, 3, CONCRETE, 0, dist + L, z1)
-				const a2 = mb.v(x1 + ox, y1 + oy, z1 + 0.05, nx * side, ny * side, 0, 3, CONCRETE, 0, dist + L, z1)
-				const a3 = mb.v(x0 + ox, y0 + oy, z0 + 0.05, nx * side, ny * side, 0, 3, CONCRETE, 0, dist, z0)
-				if (side > 0) mb.quad(a0, a1, a2, a3)
-				else mb.quad(a1, a0, a3, a2)
+				const E = side > 0 ? L : R
+				const [nx0, ny0] = nrm[k], [nx1, ny1] = nrm[k + 1]
+				const nx = ((nx0 + nx1) / 2) * side, ny = ((ny0 + ny1) / 2) * side
+				const open = parapet > 0 && lod > 0 && !covered(E[k][0], E[k][1], z0) && !covered(E[k + 1][0], E[k + 1][1], z1)
+				const top = open ? parapet : 0.05
+				quad2([...E[k], Math.max(0, z0 - SKIRT)], [...E[k + 1], Math.max(0, z1 - SKIRT)], [...E[k + 1], z1 + top], [...E[k], z0 + top], nx, ny, 0, CONCRETE)
+				if (open) {
+					// the parapet's top and inner face
+					const i0 = [E[k][0] - nx0 * side * T, E[k][1] - ny0 * side * T], i1 = [E[k + 1][0] - nx1 * side * T, E[k + 1][1] - ny1 * side * T]
+					quad2([...E[k], z0 + top], [...E[k + 1], z1 + top], [...i1, z1 + top], [...i0, z0 + top], 0, 0, 1, PARAPET)
+					quad2([...i0, z0], [...i1, z1], [...i1, z1 + top], [...i0, z0 + top], -nx, -ny, 0, CONCRETE)
+				}
 			}
 		}
 		if (lod > 0)
-			while (nextPier < dist + L) {
-				const t = (nextPier - dist) / L
+			while (nextPier < dist + len) {
+				const t = (nextPier - dist) / len
 				const z = z0 + (z1 - z0) * t
 				if (z > 3) {
 					const cx = x0 + dx * t, cy = y0 + dy * t
 					const w = Math.min(half * 0.8, 3), d = 0.9
-					const ux = dx / L, uy = dy / L
+					const ux = dx / len, uy = dy / len, nx = uy, ny = -ux
 					const sq = [
 						[cx - ux * d - nx * w, cy - uy * d - ny * w],
 						[cx + ux * d - nx * w, cy + uy * d - ny * w],
@@ -361,7 +401,7 @@ function bridgeParts(mb, pts, half, lod) {
 				}
 				nextPier += z > 12 ? 42 : 26
 			}
-		dist += L
+		dist += len
 	}
 }
 
@@ -457,6 +497,213 @@ function parseRegion(u8) {
 	return keys
 }
 
+// Where roads meet. For every road line: the junctions along it as { d: distance along, sb: how far back from the
+// junction its markings stop, xw: whether it gets a stop line and a crosswalk there }.
+// The map's road lines are split at junctions, so roads that meet share a vertex.
+const FAR = 1e6
+function junctions(blk) {
+	if (blk.junc) return blk.junc
+	const out = (blk.junc = new Map())
+	const isRoad = (ln) => JUNCTION_ROADS.includes(LINE_CLASSES[ln.cls])
+	// Usually roads that meet share a vertex. But a side street can end against the middle of a straight stretch
+	// of the road it joins, which has no vertex there: give it one, at the side street's end point.
+	const CELL = 50, ends = new Map()
+	const vkey = (p, k, flags) => `${Math.round(p[k * 3] * 4)},${Math.round(p[k * 3 + 1] * 4)},${flags & BRIDGE},${Math.round(p[k * 3 + 2] / 2)}`
+	// road segments by grid cell, as [line, segment, ...]
+	const index = () => {
+		const grid = new Map()
+		blk.lines.forEach((ln, l) => {
+			if (!isRoad(ln)) return
+			const p = ln.pts, n = p.length / 3
+			for (let k = 0; k < n - 1; k++) {
+				const x0 = Math.floor(Math.min(p[k * 3], p[k * 3 + 3]) / CELL), x1 = Math.floor(Math.max(p[k * 3], p[k * 3 + 3]) / CELL)
+				const y0 = Math.floor(Math.min(p[k * 3 + 1], p[k * 3 + 4]) / CELL), y1 = Math.floor(Math.max(p[k * 3 + 1], p[k * 3 + 4]) / CELL)
+				for (let i = x0; i <= x1; i++)
+					for (let j = y0; j <= y1; j++) {
+						const c = i * 4096 + j
+						if (!grid.has(c)) grid.set(c, [])
+						grid.get(c).push(l, k)
+					}
+			}
+		})
+		return grid
+	}
+	const grid = index()
+	blk.lines.forEach((ln) => {
+		if (!isRoad(ln)) return
+		for (let k = 0; k < ln.pts.length / 3; k++) {
+			const key = vkey(ln.pts, k, ln.flags)
+			ends.set(key, (ends.get(key) || 0) + 1)
+		}
+	})
+	const inserts = new Map() // line -> [[segment, t, x, y, z]]
+	blk.lines.forEach((ln, l) => {
+		if (!isRoad(ln)) return
+		const p = ln.pts, n = p.length / 3
+		for (const k of n > 1 ? [0, n - 1] : []) {
+			if (ends.get(vkey(p, k, ln.flags)) > 1) continue
+			const x = p[k * 3], y = p[k * 3 + 1], z = p[k * 3 + 2]
+			const cand = grid.get(Math.floor(x / CELL) * 4096 + Math.floor(y / CELL)) || []
+			for (let i = 0; i < cand.length; i += 2) {
+				const l2 = cand[i], k2 = cand[i + 1], o = blk.lines[l2]
+				if (l2 === l || (o.flags & BRIDGE) !== (ln.flags & BRIDGE)) continue
+				const q = o.pts, ax = q[k2 * 3], ay = q[k2 * 3 + 1], dx = q[k2 * 3 + 3] - ax, dy = q[k2 * 3 + 4] - ay, L2 = dx * dx + dy * dy
+				if (L2 < 1) continue
+				const t = ((x - ax) * dx + (y - ay) * dy) / L2
+				const zt = q[k2 * 3 + 2] + (q[k2 * 3 + 5] - q[k2 * 3 + 2]) * t
+				if (t * Math.sqrt(L2) < 0.5 || (1 - t) * Math.sqrt(L2) < 0.5 || Math.hypot(x - ax - dx * t, y - ay - dy * t) > 0.35 || Math.abs(zt - z) > 1) continue
+				if (!inserts.has(l2)) inserts.set(l2, [])
+				inserts.get(l2).push([k2, t, x, y, z])
+				break
+			}
+		}
+	})
+	// ... or two roads can simply cross, with no vertex on either
+	const seen = new Set()
+	const put = (l, k, t, x, y, z) => {
+		if (!inserts.has(l)) inserts.set(l, [])
+		inserts.get(l).push([k, t, x, y, z])
+	}
+	for (const cand of grid.values()) {
+		for (let i = 0; i < cand.length; i += 2)
+			for (let j = i + 2; j < cand.length; j += 2) {
+				const la = cand[i], ka = cand[i + 1], lb = cand[j], kb = cand[j + 1]
+				if (la === lb) continue
+				const A = blk.lines[la], B = blk.lines[lb]
+				if ((A.flags & BRIDGE) !== (B.flags & BRIDGE)) continue
+				const id = `${la},${ka},${lb},${kb}`
+				if (seen.has(id)) continue
+				seen.add(id)
+				const p = A.pts, q = B.pts
+				const ax = p[ka * 3], ay = p[ka * 3 + 1], adx = p[ka * 3 + 3] - ax, ady = p[ka * 3 + 4] - ay
+				const bx = q[kb * 3], by = q[kb * 3 + 1], bdx = q[kb * 3 + 3] - bx, bdy = q[kb * 3 + 4] - by
+				const den = adx * bdy - ady * bdx
+				if (Math.abs(den) < 1e-6) continue
+				const t = ((bx - ax) * bdy - (by - ay) * bdx) / den, u = ((bx - ax) * ady - (by - ay) * adx) / den
+				if (t < 0 || t > 1 || u < 0 || u > 1) continue
+				const za = p[ka * 3 + 2] + (p[ka * 3 + 5] - p[ka * 3 + 2]) * t, zb = q[kb * 3 + 2] + (q[kb * 3 + 5] - q[kb * 3 + 2]) * u
+				if (Math.abs(za - zb) > 1) continue
+				// if one road already has a vertex here, use it for both, so the two agree on where they meet
+				const la_ = Math.hypot(adx, ady), lb_ = Math.hypot(bdx, bdy)
+				const endA = t * la_ < 0.5 ? ka : (1 - t) * la_ < 0.5 ? ka + 1 : -1, endB = u * lb_ < 0.5 ? kb : (1 - u) * lb_ < 0.5 ? kb + 1 : -1
+				if (endA >= 0 && endB >= 0) continue
+				if (endA >= 0) put(lb, kb, u, p[endA * 3], p[endA * 3 + 1], zb)
+				else if (endB >= 0) put(la, ka, t, q[endB * 3], q[endB * 3 + 1], za)
+				else {
+					const x = Math.round((ax + adx * t) * 4) / 4, y = Math.round((ay + ady * t) * 4) / 4
+					put(la, ka, t, x, y, za)
+					put(lb, kb, u, x, y, zb)
+				}
+			}
+	}
+	for (const [l, list] of inserts) {
+		const old = blk.lines[l].pts, n = old.length / 3
+		list.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+		const pts = []
+		let i = 0
+		for (let k = 0; k < n; k++) {
+			pts.push(old[k * 3], old[k * 3 + 1], old[k * 3 + 2])
+			for (; i < list.length && list[i][0] === k; i++) pts.push(list[i][2], list[i][3], list[i][4])
+		}
+		blk.lines[l].pts = Float32Array.from(pts)
+	}
+	const at = new Map() // vertex -> [line, vertex index, ...]
+	const info = []
+	blk.lines.forEach(({ cls, flags, pts }, l) => {
+		const name = LINE_CLASSES[cls]
+		if (!JUNCTION_ROADS.includes(name)) return
+		const n = pts.length / 3
+		const D = new Float32Array(n)
+		for (let k = 0; k < n; k++) {
+			if (k) D[k] = D[k - 1] + Math.hypot(pts[k * 3] - pts[k * 3 - 3], pts[k * 3 + 1] - pts[k * 3 - 2])
+			// same place, same level: a bridge passing over a street is not a junction
+			const key = vkey(pts, k, flags)
+			let list = at.get(key)
+			if (!list) at.set(key, (list = []))
+			list.push(l, k)
+		}
+		info[l] = { D, n, pts, flags, hw: LINE_STYLE[name][2] / 2, len: D[n - 1], mark: LINE_MARKING[name] || 0, oneway: !!(flags & ONEWAY), divided: false, motorway: name === 'motorway' }
+	})
+	// Divided roads are mapped as two one-way lines, one for each side. Find each one's other half: another
+	// one-way road of some standing running alongside, close by, the other way. med[l][k] is half the distance to it from segment k,
+	// positive when it lies to the left of the segment.
+	const med = (blk.median = new Map())
+	const grid2 = index()
+	info.forEach((me, l) => {
+		if (!me.mark || !me.oneway || me.n < 2) return
+		const m = new Float32Array(me.n - 1)
+		let paired = 0, signed = 0
+		for (let k = 0; k < me.n - 1; k++) {
+			const p = me.pts, dx = p[k * 3 + 3] - p[k * 3], dy = p[k * 3 + 4] - p[k * 3 + 1], len = Math.hypot(dx, dy)
+			if (len < 1e-3) continue
+			const ux = dx / len, uy = dy / len, mx = p[k * 3] + dx / 2, my = p[k * 3 + 1] + dy / 2
+			let best = 0
+			for (let ci = -1; ci <= 1; ci++)
+				for (let cj = -1; cj <= 1; cj++) {
+					const cand = grid2.get((Math.floor(mx / CELL) + ci) * 4096 + Math.floor(my / CELL) + cj) || []
+					for (let i = 0; i < cand.length; i += 2) {
+						const o = info[cand[i]], k2 = cand[i + 1]
+						if (!o.mark || !o.oneway || (o.flags & BRIDGE) !== (me.flags & BRIDGE)) continue
+						const q = o.pts, ax = q[k2 * 3], ay = q[k2 * 3 + 1], ex = q[k2 * 3 + 3] - ax, ey = q[k2 * 3 + 4] - ay, el = Math.hypot(ex, ey)
+						if (el < 1e-3) continue
+						// (both sides are sometimes one line, out and back round the end of the median)
+						if ((ux * ex + uy * ey) / el > -0.93) continue
+						const t = ((mx - ax) * ex + (my - ay) * ey) / (el * el)
+						if (t < 0 || t > 1) continue
+						// signed distance to the other line: positive on our left
+						const side = (ax + ex * t - mx) * -uy + (ay + ey * t - my) * ux
+						if (Math.abs(side) < 3 || Math.abs(side) > me.hw + o.hw + 8) continue
+						if (!best || Math.abs(side) < Math.abs(best)) best = side
+					}
+				}
+			m[k] = best / 2
+			if (best) (paired += len), (signed += Math.sign(best) * len)
+		}
+		// one side of a divided road for most of its length; where a stretch found no partner, assume the usual gap
+		if (paired < me.len * 0.6 || Math.abs(signed) < paired * 0.8) return
+		const sign = Math.sign(signed)
+		const typical = Array.from(m).filter((v) => Math.sign(v) === sign).map(Math.abs).sort((a, b) => a - b)
+		const fill = typical[typical.length >> 1]
+		for (let k = 0; k < m.length; k++) if (Math.sign(m[k]) !== sign) m[k] = sign * fill
+		med.set(l, m)
+		me.divided = true
+	})
+	for (const list of at.values()) {
+		if (list.length < 4) continue
+		// every arm leaving this point: a unit direction and the road it belongs to
+		const arms = []
+		for (let i = 0; i < list.length; i += 2) {
+			const l = list[i], k = list[i + 1], { pts, n } = info[l]
+			for (const q of [k - 1, k + 1]) {
+				if (q < 0 || q >= n) continue
+				const dx = pts[q * 3] - pts[k * 3], dy = pts[q * 3 + 1] - pts[k * 3 + 1], len = Math.hypot(dx, dy)
+				if (len > 1e-3) arms.push({ l, k, dx: dx / len, dy: dy / len })
+			}
+		}
+		for (let i = 0; i < list.length; i += 2) {
+			const l = list[i], k = list[i + 1], me = info[l]
+			const mine = arms.find((a) => a.l === l && a.k === k)
+			if (!mine) continue
+			// the widest road met at a real angle: slip roads and the same road carrying on don't count
+			let cross = null
+			for (const a of arms) {
+				if (a.l === l && a.k === k) continue
+				if (Math.abs(mine.dx * a.dy - mine.dy * a.dx) < 0.57) continue
+				// (nor do the short links across the median between the two sides of a divided road)
+				if (info[a.l].len < 22 && me.divided) continue
+				if (!cross || info[a.l].hw > cross.hw) cross = info[a.l]
+			}
+			if (!cross) continue
+			// a stop line and crosswalk where the road met is a through street; side streets only break the lines
+			const xw = cross.hw >= 5 && !me.motorway && !cross.motorway
+			if (!xw && me.hw < 5) continue
+			if (!out.has(l)) out.set(l, [])
+			out.get(l).push({ d: me.D[k], sb: cross.hw + (xw ? 4.4 : 1.0), xw })
+		}
+	}
+	return out
+}
+
 function meshGround(blk) {
 	if (blk.groundMesh) return blk.groundMesh
 	const verts = [], idx = []
@@ -503,6 +750,32 @@ function mesh(key, lod) {
 	const segs = new Map() // class key -> cell -> [floats]
 	const mb = new MeshBuilder(lod > 0 ? 16384 : 4096)
 	const glows = []
+	const junc = junctions(blk)
+	// bridge segments by grid cell, to tell where one deck's edge lies on another deck
+	if (!blk.decks) {
+		blk.decks = new Map()
+		blk.lines.forEach(({ cls, flags, pts }, l) => {
+			if (!(flags & BRIDGE)) return
+			const st = LINE_STYLE[LINE_CLASSES[cls]], half = Math.max(st[0], st[2]) / 2
+			for (let k = 0; k < pts.length / 3 - 1; k++) {
+				const seg = [l, pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2], pts[k * 3 + 3], pts[k * 3 + 4], pts[k * 3 + 5], half]
+				for (let i = Math.floor((Math.min(seg[1], seg[4]) - half) / 40); i <= Math.floor((Math.max(seg[1], seg[4]) + half) / 40); i++)
+					for (let j = Math.floor((Math.min(seg[2], seg[5]) - half) / 40); j <= Math.floor((Math.max(seg[2], seg[5]) + half) / 40); j++) {
+						const c = i * 4096 + j
+						if (!blk.decks.has(c)) blk.decks.set(c, [])
+						blk.decks.get(c).push(seg)
+					}
+			}
+		})
+	}
+	const onOtherDeck = (self, x, y, z) => {
+		for (const [l, ax, ay, az, bx, by, bz, half] of blk.decks.get(Math.floor(x / 40) * 4096 + Math.floor(y / 40)) || []) {
+			if (l === self) continue
+			const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
+			if (Math.hypot(x - ax - dx * t, y - ay - dy * t) < half - 0.4 && Math.abs(az + (bz - az) * t - z) < 2.5) return true
+		}
+		return false
+	}
 	blk.lines.forEach(({ cls, flags, pts: flat }, l) => {
 		const n = flat.length / 3
 		const pts = []
@@ -514,18 +787,38 @@ function mesh(key, lod) {
 		const key = cls * 2 + (bridge ? 1 : 0)
 		let byCell = segs.get(key)
 		if (!byCell) segs.set(key, (byCell = new Map()))
+		// Spans side by side on one bridge overlap at the same height. Give each its own sliver of height (tracks
+		// above roads), or which one shows would change from pixel to pixel.
+		const lift = bridge ? 0.02 + (l % 16) * 0.004 + (st[4] === 1 ? 0.1 : 0) : 0
+		const J = lod > 0 ? junc.get(l) : null
+		const M = lod > 0 ? blk.median.get(l) : null
 		let d = 0
 		for (let k = 0; k < n - 1; k++) {
 			const a = pts[k], b = pts[k + 1]
+			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
 			// bridges join with butt ends inside a chain (round caps would poke out on slopes)
-			const caps = bridge ? (k === 0 ? 1 : 0) + (k === n - 2 ? 2 : 0) : 3
+			let caps = bridge ? (k === 0 ? 1 : 0) + (k === n - 2 ? 2 : 0) : 3
+			// markings run from clear of the junction behind this segment to short of the one ahead
+			let from = -FAR, to = FAR, xFrom = false, xTo = false
+			if (J)
+				for (const j of J) {
+					if (j.d <= d + 0.01 && j.d + j.sb > from) (from = j.d + j.sb), (xFrom = j.xw)
+					if (j.d >= d + len - 0.01 && j.d - j.sb < to) (to = j.d - j.sb), (xTo = j.xw)
+				}
+			// (two junctions too close together for both crosswalks get neither)
+			if (to > from - 2) caps += (xFrom ? 4 : 0) + (xTo ? 8 : 0)
 			const c = cellOf((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
 			let arr = byCell.get(c)
 			if (!arr) byCell.set(c, (arr = []))
-			arr.push(a[0], a[1], a[2] + (bridge ? 0.02 : 0), b[0], b[1], b[2] + (bridge ? 0.02 : 0), d, cls + flags * 256 + caps * 65536)
-			d += Math.hypot(b[0] - a[0], b[1] - a[1])
+			arr.push(a[0], a[1], a[2] + lift, b[0], b[1], b[2] + lift, d, cls + flags * 256 + caps * 65536, from, to, M ? M[k] : 0)
+			d += len
 		}
-		if (bridge) bridgeParts(mb, pts, Math.max(st[0], st[2]) / 2, lod)
+		if (bridge) {
+			// the deck shows wherever the road on top leaves a gap: the colour of the pavement beside the road, if any
+			const half = Math.max(st[0], st[2]) / 2
+			const parapet = st[4] === 0 ? 0.9 : st[4] === 1 ? 0.5 : st[4] === 3 ? 1.0 : 0
+			bridgeParts(mb, pts, half, lod, hexb(st[0] ? st[1] : st[3]), parapet, (x, y, z) => onOtherDeck(l, x, y, z))
+		}
 		if (lod > 0 && st[4] === 0 && st[2] >= 8 && !(flags & 4)) {
 			let next = 9 + hash(l * 13 + cls) * 20
 			let dd = 0
@@ -633,7 +926,10 @@ function mesh(key, lod) {
 	return res
 }
 
-self.onmessage = async (e) => {
+// (exported for the unit tests, which run outside a worker)
+export { junctions }
+
+if (typeof self !== 'undefined') self.onmessage = async (e) => {
 	const m = e.data
 	try {
 		if (m.type === 'region') {

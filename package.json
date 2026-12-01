@@ -9,7 +9,8 @@
     "test": "node --test",
     "data:tracks": "node tools/data/tracks.mjs",
     "data:buses": "node tools/data/buses.mjs",
-    "data:snapshot": "node tools/snapshot.mjs"
+    "data:snapshot": "node tools/snapshot.mjs",
+    "data:map": "sh tools/data/rebuild.sh"
   },
   "license": "ISC",
   "devDependencies": {

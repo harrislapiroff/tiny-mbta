@@ -37,7 +37,7 @@ def tile_affine(tx, ty):
 
 GROUND = {}  # class -> list of polys
 BLD_INNER, BLD_EDGE = [], collections.defaultdict(list)
-LINES = []   # (cls, sub, brunnel, layer, geom)
+LINES = []   # (cls, sub, brunnel, layer, service, oneway, geom): one-way lines run in their direction of travel
 
 def conv(geom, s, ox, oy):
     return shapely.transform(geom, lambda a: np.column_stack([ox + a[:, 0] * s, oy - a[:, 1] * s]))
@@ -120,18 +120,23 @@ for (tx, ty, d) in tiles:
                     elif cls in ('path', 'minor', 'service') :
                         GROUND.setdefault('plaza', []).extend(polys_of(g.intersection(tb)))
                     continue
-                g = g.intersection(tb)
-                for l in lines_of(g):
-                    LINES.append((cls, sub, p.get('brunnel'), p.get('layer', 0) or 0, p.get('service'), l))
+                ow = p.get('oneway') or 0
+                for l0 in lines_of(g):
+                    for l in lines_of(l0.intersection(tb)):
+                        if ow:
+                            # clipping can turn a line round, and oneway=-1 means against the way it was drawn
+                            fwd = l0.project(Point(l.coords[0])) <= l0.project(Point(l.coords[-1]))
+                            if fwd != (ow > 0): l = LineString(l.coords[::-1])
+                        LINES.append((cls, sub, p.get('brunnel'), p.get('layer', 0) or 0, p.get('service'), 1 if ow else 0, l))
             elif ln == 'waterway':
                 if p.get('brunnel') == 'tunnel': continue
                 g = g.intersection(tb)
                 for l in lines_of(g):
-                    LINES.append(('waterway_' + cls, None, p.get('brunnel'), 0, None, l))
+                    LINES.append(('waterway_' + cls, None, p.get('brunnel'), 0, None, 0, l))
             if ln == 'aeroway' and g.geom_type in ('LineString', 'MultiLineString'):
                 g = g.intersection(tb)
                 for l in lines_of(g):
-                    LINES.append(('aero_' + str(cls), None, None, 0, None, l))
+                    LINES.append(('aero_' + str(cls), None, None, 0, None, 0, l))
 
 print('ground classes', {k: len(v) for k, v in GROUND.items()})
 print('buildings inner', len(BLD_INNER), 'edge groups', len(BLD_EDGE), sum(len(v) for v in BLD_EDGE.values()))

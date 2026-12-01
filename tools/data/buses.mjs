@@ -1,37 +1,40 @@
-// Bus (and Mattapan trolley) route shapes → public/buses.json
+// Bus route shapes → public/buses.json
 //
 //   node tools/data/buses.mjs [--cache <dir>]
 //
-// Downloads every bus route's shapes from the MBTA API, lays them over the map's own roads to find where they
-// climb onto bridges or run in tunnels, simplifies them and writes them in the map's local metres.
+// Downloads every bus route's shapes from the MBTA API and fits them to the map: each is moved sideways onto
+// the street it follows (the right-hand side of a two-way street, the middle of a one-way one), raised onto
+// bridge decks, and sunk into the tunnels stage2.py recorded. Then simplified, in the map's local metres.
 // About 20 requests; without MBTA_API_KEY they are spaced out to respect the rate limit (a minute or so).
 import { writeFileSync } from 'node:fs'
-import { api, decodePolyline, mapLines, SegmentIndex } from './mbta.mjs'
+import { api, decodePolyline, mapLines, tunnelLines, SegmentIndex, smoothOffsets } from './mbta.mjs'
 import { project, LINE_CLASSES, LINE_STYLE } from '../../src/config.js'
 
 const cacheAt = process.argv.indexOf('--cache')
 const cache = cacheAt > 0 ? process.argv[cacheAt + 1] : null
 const STEP = 8 // metres between samples when reading heights
 const TUNNEL_Z = -8
+const KEEP_RIGHT = 1.75 // metres right of the centre line on a two-way street
 
 // ---- the map's roads and rails
 const { bounds, lines } = mapLines()
 const [BX0, BY0, BX1, BY1] = bounds
-const roads = new SegmentIndex(40), decks = new SegmentIndex(40), rails = new SegmentIndex(40)
+const roads = new SegmentIndex(40), decks = new SegmentIndex(40), tunnels = new SegmentIndex(40)
 for (const l of lines) {
-	const name = LINE_CLASSES[l.cls], kind = LINE_STYLE[name][4]
-	const isRail = name === 'light_rail' || name === 'subway' || name === 'rail'
-	if (kind !== 0 && !isRail) continue
+	const name = LINE_CLASSES[l.cls]
+	if (LINE_STYLE[name][4] !== 0) continue
+	// driveways and car-park aisles are roads too, but a bus route is not following one
+	const data = { oneway: !!(l.flags & 8), minor: !!(l.flags & 4) }
 	for (let k = 1; k < l.pts.length; k++) {
-		const a = l.pts[k - 1], b = l.pts[k]
-		;(isRail ? rails : roads).add(a, b)
-		if (!isRail && l.flags & 1) decks.add(a, b)
+		roads.add(l.pts[k - 1], l.pts[k], data)
+		if (l.flags & 1) decks.add(l.pts[k - 1], l.pts[k])
 	}
 }
-console.log('map:', roads.n, 'road segments,', decks.n, 'on bridges')
+for (const [cls, pts] of tunnelLines()) if (LINE_STYLE[cls][4] === 0) for (let k = 1; k < pts.length; k++) tunnels.add(pts[k - 1], pts[k], { busway: cls === 'busway' })
+console.log('map:', roads.n, 'road segments,', decks.n, 'on bridges,', tunnels.n, 'in tunnels')
 
 // ---- MBTA routes, patterns and shapes
-const routeList = (await api('/routes?filter[type]=0,3&fields[route]=short_name,long_name,type,direction_names,direction_destinations', cache)).data.filter((r) => r.attributes.type === 3 || r.id === 'Mattapan')
+const routeList = (await api('/routes?filter[type]=3&fields[route]=short_name,long_name,type,direction_names,direction_destinations', cache)).data.filter((r) => r.attributes.type === 3)
 const ids = routeList.map((r) => r.id)
 const dirOf = new Map() // shape id -> [route, direction, typicality]
 const rawShapes = new Map()
@@ -95,50 +98,76 @@ function runs(flags, min) {
 	return out
 }
 
-// Heights along a path sampled every STEP metres: bridge decks from the map, tunnels where the map has no road.
-function heights(pts, isRail) {
+// what runs our way near a sample: [{ lat: metres to the right of travel, d, seg }], nearest first
+function alongside(index, pts, k, reach) {
+	const p = pts[k], a = pts[Math.max(0, k - 1)], b = pts[Math.min(pts.length - 1, k + 1)]
+	const hx = b[0] - a[0], hy = b[1] - a[1], hl = Math.hypot(hx, hy) || 1
+	const out = []
+	for (const c of index.near(p[0], p[1], reach)) {
+		const s = c.seg, sx = s.b[0] - s.a[0], sy = s.b[1] - s.a[1], sl = Math.hypot(sx, sy) || 1
+		const cos = (hx * sx + hy * sy) / (hl * sl)
+		if (Math.abs(cos) < 0.9) continue
+		out.push({ lat: ((c.px - p[0]) * hy - (c.py - p[1]) * hx) / hl, d: c.d, t: c.t, seg: s, same: cos > 0 })
+	}
+	return out
+}
+
+// Fit a path, sampled every STEP metres, to the map. Returns its points moved onto the streets, with heights.
+function fit(pts) {
 	const n = pts.length
-	const z = new Float64Array(n)
-	const lost = new Uint8Array(n)
+	const z = new Float64Array(n), off = new Float64Array(n).fill(NaN)
+	const under = new Uint8Array(n)
 	for (let k = 0; k < n; k++) {
-		const p = pts[k]
-		if (!inMap(p)) continue
-		const a = pts[Math.max(0, k - 1)], b = pts[Math.min(n - 1, k + 1)]
-		const hx = b[0] - a[0], hy = b[1] - a[1], hl = Math.hypot(hx, hy) || 1
-		// a deck counts only if it runs our way: roads passing under a bridge cross it instead
-		for (const c of decks.near(p[0], p[1], 14)) {
-			const s = c.seg, sx = s.b[0] - s.a[0], sy = s.b[1] - s.a[1], sl = Math.hypot(sx, sy) || 1
-			if (Math.abs(hx * sx + hy * sy) / (hl * sl) < 0.9) continue
-			z[k] = s.a[2] + (s.b[2] - s.a[2]) * c.t
-			break
+		if (!inMap(pts[k])) continue
+		const street = alongside(roads, pts, k, 14).filter((c) => !c.seg.data.minor || c.d < 4)[0]
+		const tunnel = alongside(tunnels, pts, k, 14)[0]
+		// Underground? A bus-only tunnel is certainly where the bus is. A road tunnel often has a street on top of
+		// it, and that is where a bus route near both is running; it is in the tunnel only if no street is there.
+		if (tunnel && (tunnel.seg.data.busway ? tunnel.d < 9 : !street)) {
+			under[k] = 1
+			off[k] = tunnel.lat
+			continue
 		}
-		lost[k] = (isRail ? rails : roads).near(p[0], p[1], isRail ? 25 : 32).length === 0
+		if (street) off[k] = street.lat + (street.seg.data.oneway ? 0 : KEEP_RIGHT)
+		// a deck counts only if it runs our way: roads passing under a bridge cross it instead
+		const deck = alongside(decks, pts, k, 14)[0]
+		if (deck) z[k] = deck.seg.a[2] + (deck.seg.b[2] - deck.seg.a[2]) * deck.t
 	}
 	// a single stray sample on or off a deck is noise
 	for (const [i, j] of runs(Array.from(z, (v) => v === 0), 1)) if (j - i + 1 <= 2 && i > 0 && j < n - 1) for (let k = i; k <= j; k++) z[k] = (z[i - 1] + z[j + 1]) / 2
-	// where the path leaves the map's roads for a long stretch, it has gone underground
-	const tunnels = runs(lost, Math.ceil(220 / STEP))
-	for (const [i, j] of tunnels) for (let k = i; k <= j; k++) z[k] = TUNNEL_Z
+	// tunnels: real ones are long; short gaps inside one (a junction underground) are still tunnel
+	for (const [i, j] of runs(Array.from(under, (v) => !v), 1)) if ((j - i + 1) * STEP < 60 && i > 0 && j < n - 1) for (let k = i; k <= j; k++) under[k] = 1
+	const tunnels_ = runs(under, Math.ceil(80 / STEP))
+	for (const [i, j] of tunnels_) for (let k = i; k <= j; k++) z[k] = TUNNEL_Z
 	// ramps: no steeper than 1 in 12, eased outward from every raised or sunk stretch
 	const max = STEP / 12
 	for (let k = 1; k < n; k++) if (Math.abs(z[k]) < Math.abs(z[k - 1]) - max) z[k] = z[k - 1] - Math.sign(z[k - 1]) * max
 	for (let k = n - 2; k >= 0; k--) if (Math.abs(z[k]) < Math.abs(z[k + 1]) - max) z[k] = z[k + 1] - Math.sign(z[k + 1]) * max
-	return { z, tunnels }
+	// move each sample sideways onto its street; where none was found, stay right of the published path
+	const found = off.filter((v) => !Number.isNaN(v)).length
+	const sm = smoothOffsets(off, STEP, KEEP_RIGHT, 5)
+	const out = pts.map((p, k) => {
+		const a = pts[Math.max(0, k - 1)], b = pts[Math.min(n - 1, k + 1)]
+		const hx = b[0] - a[0], hy = b[1] - a[1], hl = Math.hypot(hx, hy) || 1
+		return [p[0] + (hy / hl) * sm[k], p[1] - (hx / hl) * sm[k], z[k]]
+	})
+	return { pts: out, tunnels: tunnels_, found, inside: pts.filter((p) => inMap(p)).length }
 }
 
 // ---- build
 const shapes = {}
-let points = 0
+let points = 0, matched = 0, sampled = 0
 const tunnelLog = new Map()
 for (const [sid, poly] of rawShapes) {
 	const [route, dir, typ] = dirOf.get(sid) || []
 	if (!route) continue // not a current pattern of a route we draw
 	const ll = decodePolyline(poly).map(([lon, lat]) => project(lon, lat))
 	if (!ll.some((p) => inMap(p))) continue
-	const pts = resample(ll, STEP)
-	const { z, tunnels } = heights(pts, route === 'Mattapan')
-	pts.forEach((p, k) => (p[2] = z[k]))
-	for (const [i, j] of tunnels) {
+	const fitted = fit(resample(ll, STEP))
+	const pts = fitted.pts
+	matched += fitted.found
+	sampled += fitted.inside
+	for (const [i, j] of fitted.tunnels) {
 		const key = `${route}: ${Math.round(pts[i][0] / 50) * 50},${Math.round(pts[i][1] / 50) * 50} → ${Math.round(pts[j][0] / 50) * 50},${Math.round(pts[j][1] / 50) * 50}`
 		tunnelLog.set(key, (j - i) * STEP)
 	}
@@ -175,16 +204,9 @@ for (const r of routeList) {
 	const a = r.attributes
 	routes[r.id] = { name: a.long_name, short: a.short_name, dest: a.direction_destinations, dirs: a.direction_names }
 }
-// the trolley's stops, in transit.json's form, so its stations are named on the map like the other rail lines
-const stops = {}
-const st = await api('/stops?filter[route]=Mattapan&include=parent_station&fields[stop]=name,latitude,longitude,vehicle_type,location_type', cache)
-for (const s of st.data) {
-	const a = s.attributes
-	const [x, y] = project(a.longitude, a.latitude)
-	stops[s.id] = { n: a.name, x: +x.toFixed(1), y: +y.toFixed(1), p: s.relationships.parent_station?.data?.id || null, lt: a.location_type, vt: a.vehicle_type ?? 0 }
-}
-console.log('tunnels found:')
+console.log(`${Math.round((100 * matched) / sampled)}% of the routes' length inside the model matched to a mapped street`)
+console.log('tunnels:')
 for (const [k, len] of [...tunnelLog].sort()) console.log(`  ${k}  (${len} m)`)
-const json = JSON.stringify({ routes, shapes, stops })
+const json = JSON.stringify({ routes, shapes })
 writeFileSync('public/buses.json', json)
 console.log(`wrote public/buses.json: ${Object.keys(shapes).length} shapes, ${points} points, ${(json.length / 1e6).toFixed(2)} MB`)

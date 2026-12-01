@@ -118,6 +118,8 @@ in vec3 iA;
 in vec3 iB;
 in float iD0;
 in float iCls;
+in vec3 iJ;                 // xy: along-distances between which lane markings are drawn (clear of junctions)
+                           // z: on one side of a divided road, half the distance to the other (+ if on the left)
 uniform vec4 uStyle[24];   // casing width, fill width, kind, min px
 uniform int uMode;         // 0 casing, 1 fill, 2 shadow
 out vec4 vLight;
@@ -126,7 +128,11 @@ out float vD;
 flat out int vCls;
 flat out int vKind;
 flat out int vCaps;
+flat out int vFlags;
+flat out vec3 vJ;
 void main() {
+	vJ = iJ;
+	vFlags = int(mod(floor(iCls / 256.0), 256.0));
 	int cls = int(mod(iCls, 256.0));
 	vCaps = int(floor(iCls / 65536.0));
 	vec4 st = uStyle[cls];
@@ -152,12 +158,15 @@ void main() {
 export const LINE_FS = COMMON + LIGHTING + /* glsl */ `
 uniform vec3 uFill[24];
 uniform vec3 uCasing[24];
+uniform float uMark[24];
 uniform int uMode;
 in vec4 vSeg;
 in float vD;
 flat in int vCls;
 flat in int vKind;
 flat in int vCaps;
+flat in int vFlags;
+flat in vec3 vJ;
 float band(float x, float a, float b, float aa) { return smoothstep(a - aa, a + aa, x) * (1.0 - smoothstep(b - aa, b + aa, x)); }
 void main() {
 	float s = vSeg.x, t = vSeg.y, len = vSeg.z, hw = vSeg.w;
@@ -175,19 +184,49 @@ void main() {
 		if (vKind == 0) {
 			// asphalt grain
 			c *= 1.0 + 0.05 * (hash12(floor(vec2(vD, s) * 3.0)) - 0.5) * detail;
-			if (hw > 5.5) {
-				float dash = step(fract(vD / 9.0), 0.45);
-				if (hw > 7.0) {
-					// lane lines every 3.6 m from the centre, dashed; solid edges
-					float lane = abs(fract(as / 3.6 + 0.5) - 0.5) * 3.6;
-					float m = (1.0 - smoothstep(0.08, 0.08 + aa, lane)) * dash * step(1.0, as) * step(as, hw - 1.2);
-					m = max(m, band(as, hw - 0.75, hw - 0.6, aa));
-					c = mix(c, vec3(0.93, 0.93, 0.9), m * detail * 0.85);
-				} else {
-					float y = band(as, 0.07, 0.2, aa);
-					c = mix(c, vec3(0.93, 0.78, 0.3), y * detail);
-				}
+			// Road markings. s is metres left of the centre line, vD metres along the road.
+			int mark = int(uMark[vCls]);
+			const float LW = 0.09;                                      // half the width of a painted line
+			float open = step(vJ.x, vD) * step(vD, vJ.y);              // not inside a junction
+			float dash = band(fract(vD / 9.0) * 9.0, 0.5, 3.5, aa);    // 3 m of line, 6 m of gap
+			float white = 0.0, yellow = 0.0;
+			// One-way roads run A to B. A yellow line down the left edge, or along the median if this is one side
+			// of a divided road, then lanes counted out from it.
+			bool oneway = (vFlags & 8) != 0;
+			if (oneway && mark >= 1) {
+				// q: metres toward the yellow line's side. The two sides of a divided road are drawn overlapping,
+				// so nothing is painted past halfway to the other one.
+				float q = vJ.z < 0.0 ? -s : s;
+				float ym = vJ.z != 0.0 ? min(abs(vJ.z) - 0.3, hw - 0.5) : hw - 0.5;
+				float rel = ym - q;
+				yellow = band(rel, -LW, LW, aa);
+				float lane = 3.4;
+				float k = floor(rel / lane + 0.5);
+				float room = ym + hw - (mark == 4 ? 0.9 : 2.6);          // (streets keep a parking lane at the kerb)
+				white = band(abs(rel - k * lane), -1.0, LW, aa) * dash * step(0.5, k) * step(k * lane, room - 2.6);
+				if (mark == 4) white = max(white, band(q, -hw + 0.5 - LW, -hw + 0.5 + LW, aa));
+			} else if (mark >= 1) {
+				// two-way: a double yellow line down the middle
+				yellow = band(as, 0.07, 0.07 + 2.0 * LW, aa);
+				if (mark >= 3) white = band(as, 3.3 - LW, 3.3 + LW, aa) * dash;
+				if (mark == 2) white = band(as, hw - 2.4 - LW, hw - 2.4 + LW, aa);
 			}
+			white *= open; yellow *= open;
+			// stop lines (on the side that approaches the junction) and ladder crosswalks beyond them
+			float bars = band(fract(s / 1.2) * 1.2, 0.3, 0.9, aa) * step(as, hw - 0.25);
+			float inLane = step(as, hw - 0.3);
+			// (the stop line spans whichever side traffic arrives on: the right, or all of a one-way road)
+			float toB = oneway ? 1.0 : step(s, 0.0), toA = oneway ? 0.0 : step(0.0, s);
+			if ((vCaps & 8) != 0) {
+				white = max(white, band(vD, vJ.y, vJ.y + 0.45, aa) * toB * inLane);
+				white = max(white, band(vD, vJ.y + 1.5, vJ.y + 3.9, aa) * bars);
+			}
+			if ((vCaps & 4) != 0) {
+				white = max(white, band(vD, vJ.x - 0.45, vJ.x, aa) * toA * inLane);
+				white = max(white, band(vD, vJ.x - 3.9, vJ.x - 1.5, aa) * bars);
+			}
+			c = mix(c, vec3(0.93, 0.76, 0.26), yellow * detail * 0.9);
+			c = mix(c, vec3(0.93, 0.93, 0.9), white * detail * 0.88);
 		} else if (vKind == 1) {
 			vec3 ballast = c;
 			float sleeper = band(fract(vD / 0.68) * 0.68, 0.0, 0.26, aa) * step(as, 1.3);
