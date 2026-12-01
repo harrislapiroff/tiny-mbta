@@ -5,6 +5,7 @@ import * as SH from './shaders.js'
 import { footprint, planeBounds, depth, ground, apply, IDENTITY } from './camera.js'
 
 const TILE = 512
+const BUILD = typeof __BUILD__ === 'string' ? __BUILD__ : 'dev' // see tools/build.mjs
 const LINE_STRIDE = 44 // bytes per line segment instance: see LINE_FLOATS in mesher.worker.js
 export const DEPTH_MIN = -10500, DEPTH_MAX = 10500 // world depth range (metres along the view ray)
 const DMID = (DEPTH_MIN + DEPTH_MAX) / 2, DHALF = (DEPTH_MAX - DEPTH_MIN) / 2
@@ -48,7 +49,7 @@ export class MapRenderer {
 		const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1))
 		this.workers = []
 		for (let i = 0; i < n; i++) {
-			const w = new Worker(new URL('./mesher.worker.js', import.meta.url), { type: 'module' })
+			const w = new Worker(new URL(`./mesher.worker.js?v=${BUILD}`, import.meta.url), { type: 'module' })
 			w.onmessage = (e) => this.onWorker(e.data)
 			w.onerror = (e) => console.error('worker', e)
 			w.pending = 0
