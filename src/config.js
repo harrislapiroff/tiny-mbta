@@ -20,7 +20,7 @@ export function unproject(x, y) {
 	return [mx * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) * 180) / Math.PI]
 }
 
-// The camera looks north and down at 45°, like an isometric model on a table.
+// The usual camera looks down at 45°, like an isometric model on a table (camera.js turns and tilts it).
 export const ELEV = Math.PI / 4
 export const S = Math.sin(ELEV)
 export const Cc = Math.cos(ELEV)

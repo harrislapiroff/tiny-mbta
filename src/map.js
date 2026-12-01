@@ -1,7 +1,8 @@
 // The static map: block geometry (meshed in workers) rendered once into cached tiles, composited every frame.
 import { program, buffer } from './gl.js'
-import { S, Cc, SUN, GROUND_CLASSES, GROUND_STYLE, LINE_CLASSES, LINE_STYLE, LINE_MARKING, LAND, hex } from './config.js'
+import { SUN, GROUND_CLASSES, GROUND_STYLE, LINE_CLASSES, LINE_STYLE, LINE_MARKING, LAND, hex } from './config.js'
 import * as SH from './shaders.js'
+import { footprint, planeBounds, depth, ground, apply, IDENTITY } from './camera.js'
 
 const TILE = 512
 const LINE_STRIDE = 44 // bytes per line segment instance: see LINE_FLOATS in mesher.worker.js
@@ -318,37 +319,38 @@ export class MapRenderer {
 	}
 
 	// ------------------------------------------------------------------ tiles
-	tileKey(L, i, j) {
-		return `${L}/${i}/${j}`
+	// Tiles are cut from the plane of one camera; each camera keeps its own.
+	tileKey(cam, L, i, j) {
+		return `${cam.key}/${L}/${i}/${j}`
 	}
-	// Blocks whose geometry may show in (or shadow) a tile.
-	blocksFor(L, i, j) {
+	// Blocks whose geometry may show in (or shadow) a tile, and the patch of ground it shows.
+	blocksFor(cam, L, i, j) {
 		const T = tileSize(L)
 		const u0 = i * T, u1 = u0 + T, v0 = j * T, v1 = v0 + T
-		const y1 = v1 / S
+		const near = footprint(cam, u0, u1, v0, v1, 300)
 		let zmax = 0
 		for (const b of this.blocks.values()) {
 			const bb = b.bb
-			if (bb[2] < u0 || bb[0] > u1 || bb[3] < v0 / S - 300 || bb[1] > y1) continue
+			if (bb[2] < near.x0 || bb[0] > near.x1 || bb[3] < near.y0 || bb[1] > near.y1) continue
 			zmax = Math.max(zmax, bb[4])
 		}
-		const y0 = v0 / S - (zmax * Cc) / S - 2
+		const fp = footprint(cam, u0, u1, v0, v1, zmax + 2)
 		const sh = L >= -3 ? Math.min(380, zmax / Math.tan(Math.asin(SUN[2]))) : 0
 		const out = []
 		for (const b of this.blocks.values()) {
 			const bb = b.bb
-			if (bb[2] < u0 - sh - 30 || bb[0] > u1 + sh + 30 || bb[3] < y0 - sh - 30 || bb[1] > y1 + sh + 30) continue
+			if (bb[2] < fp.x0 - sh - 30 || bb[0] > fp.x1 + sh + 30 || bb[3] < fp.y0 - sh - 30 || bb[1] > fp.y1 + sh + 30) continue
 			out.push(b)
 		}
-		return { blocks: out, u0, u1, v0, v1, y0, y1, zmax, T }
+		return { blocks: out, u0, u1, v0, v1, fp, zmax, sh, T }
 	}
 
 	// Render one tile into the cache. Returns false if it must wait for geometry.
-	renderTile(L, i, j) {
+	renderTile(cam, L, i, j) {
 		const gl = this.gl
 		const lod = L >= 0 ? 1 : 0
-		const info = this.blocksFor(L, i, j)
-		const { u0, u1, v0, v1, y0, y1, zmax, T } = info
+		const info = this.blocksFor(cam, L, i, j)
+		const { u0, u1, v0, v1, fp, zmax, sh, T } = info
 		const ready = []
 		let waiting = false, incomplete = false
 		for (const b of info.blocks) {
@@ -367,20 +369,22 @@ export class MapRenderer {
 		}
 		if (waiting) return false
 		if (ready.length === 0 && incomplete) return false
-		const key = this.tileKey(L, i, j)
+		const key = this.tileKey(cam, L, i, j)
 		let tile = this.tiles.get(key)
 		if (!tile) {
-			tile = this.allocTile(L, i, j)
+			tile = this.allocTile(key, L, i, j)
 			this.tiles.set(key, tile)
 		}
+		tile.fp = fp
 		tile.incomplete = incomplete
 		tile.stale = false
 		tile.used = this.frame
 
-		this.region = { u0, u1, y0, y1, sh: L >= -3 ? Math.min(380, zmax / Math.tan(Math.asin(SUN[2]))) : 0 }
-		// reference point: tile centre on the ground
+		this.region = { ...fp, sh }
+		// reference point: the ground at the tile's centre
 		const Ru = (u0 + u1) / 2, Rv = (v0 + v1) / 2
-		const ref = [Ru, Rv / S, 0]
+		const ref = [...ground(cam, Ru, Rv), 0]
+		this.cam = cam
 		const ppm = TILE / T
 		// ---- shadow pass
 		const shadowOn = L >= -3 && !/shadows=0/.test(location.search)
@@ -394,8 +398,7 @@ export class MapRenderer {
 			lx = [lx[0] / ll, lx[1] / ll, 0]
 			const ly = [lz[1] * lx[2] - lz[2] * lx[1], lz[2] * lx[0] - lz[0] * lx[2], lz[0] * lx[1] - lz[1] * lx[0]]
 			let mnx = Infinity, mxx = -Infinity, mny = Infinity, mxy = -Infinity
-			for (const x of [u0, u1])
-				for (const y of [y0, y1])
+			for (const [x, y] of fp.corners)
 					for (const z of [0, Math.min(zmax, 60)]) {
 						const p = [x - ref[0], y - ref[1], z]
 						const a = p[0] * lx[0] + p[1] * lx[1] + p[2] * lx[2]
@@ -463,7 +466,7 @@ export class MapRenderer {
 		return true
 	}
 
-	allocTile(L, i, j) {
+	allocTile(key, L, i, j) {
 		const gl = this.gl
 		const tex = (fmt, levels, filter) => {
 			const t = gl.createTexture()
@@ -476,7 +479,7 @@ export class MapRenderer {
 			return t
 		}
 		return {
-			L, i, j,
+			key, L, i, j,
 			color: tex(gl.RGBA8, 10, gl.LINEAR_MIPMAP_LINEAR),
 			emit: tex(gl.R8, 1, gl.LINEAR),
 			depth: L >= 0 ? tex(gl.DEPTH_COMPONENT24, 1, gl.NEAREST) : null,
@@ -488,7 +491,7 @@ export class MapRenderer {
 		gl.deleteTexture(t.color)
 		gl.deleteTexture(t.emit)
 		if (t.depth) gl.deleteTexture(t.depth)
-		this.tiles.delete(this.tileKey(t.L, t.i, t.j))
+		this.tiles.delete(t.key)
 	}
 	evictTiles() {
 		if (this.tiles.size <= this.tileBudget) return
@@ -501,9 +504,8 @@ export class MapRenderer {
 	invalidate(bb) {
 		for (const t of this.tiles.values()) {
 			if (!t.incomplete) continue
-			const T = tileSize(t.L)
-			const u0 = t.i * T, u1 = u0 + T, v0 = t.j * T, v1 = v0 + T
-			if (bb[2] < u0 - 400 || bb[0] > u1 + 400 || bb[3] < v0 / S - 400 || bb[1] > v1 / S + 400) continue
+			const f = t.fp
+			if (bb[2] < f.x0 - 400 || bb[0] > f.x1 + 400 || bb[3] < f.y0 - 400 || bb[1] > f.y1 + 400) continue
 			t.stale = true
 		}
 	}
@@ -515,11 +517,13 @@ export class MapRenderer {
 		const T = tileSize(L)
 		const shadow = pass === 'shadow'
 		const projX = 2 / T
+		const cam = this.cam
 		const setCommon = (prog, b) => {
 			const u = prog.u
 			gl.uniform3f(u.uBlock, b.ox - ref[0], b.oy - ref[1], 0)
 			gl.uniform3f(u.uProj, projX, projX, 1 / DHALF)
-			gl.uniform1f(u.uDepthOff, ref[1] * Cc - DMID)
+			gl.uniform4fv(u.uCam, cam.u4)
+			gl.uniform1f(u.uDepthOff, depth(cam, ref[0], ref[1], 0) - DMID)
 			gl.uniform2f(u.uCenter, 0, 0)
 			gl.uniform3f(u.uRef, ref[0], ref[1], 0)
 			gl.uniform1f(u.uPpm, ppm)
@@ -541,7 +545,7 @@ export class MapRenderer {
 		// what part of the world this pass can see (shadow casters reach further)
 		const R = this.region
 		const pad = shadow ? R.sh + 20 : 20
-		const vis = (b, bb) => !(b.ox + bb[2] < R.u0 - pad || b.ox + bb[0] > R.u1 + pad || b.oy + bb[3] < R.y0 - pad || b.oy + bb[1] > R.y1 + pad)
+		const vis = (b, bb) => !(b.ox + bb[2] < R.x0 - pad || b.ox + bb[0] > R.x1 + pad || b.oy + bb[3] < R.y0 - pad || b.oy + bb[1] > R.y1 + pad)
 
 		if (!shadow) {
 			// ---- flat layers: painter's order, writing depth of the ground
@@ -687,55 +691,89 @@ export class MapRenderer {
 	}
 
 	// ------------------------------------------------------------------ per frame
-	// Draw the cached tiles for the view, rendering missing ones within a time budget.
-	draw(view, frameBudgetMs, maxTiles = 8) {
-		const gl = this.gl
-		this.frame++
-		const ppmDev = view.scale * view.dpr
-		const L = levelFor(ppmDev)
+	// The map's extent in a camera's plane (with room for the tallest towers).
+	planeExtent(cam) {
+		this._ext ??= new Map()
+		let e = this._ext.get(cam.key)
+		if (!e) {
+			const { X0, Y0, X1, Y1 } = this.bounds
+			this._ext.set(cam.key, (e = planeBounds(cam, X0, Y0, X1, Y1, 250)))
+		}
+		return e
+	}
+	// Render the missing tiles for a view (any camera), nearest the centre first, within a time budget.
+	// v: { cam, cu, cv, scale, W, H, dpr }. Returns the tiles wanted and how many are still missing.
+	prepare(v, frameBudgetMs, maxTiles, prefetch) {
+		const cam = v.cam
+		const L = levelFor(v.scale * v.dpr)
 		const T = tileSize(L)
-		const W = view.W, H = view.H
-		const hu = W / 2 / view.scale, hv = H / 2 / view.scale
-		const u0 = view.cu - hu, u1 = view.cu + hu, v0 = view.cv - hv, v1 = view.cv + hv
-		const { X0, Y0, X1, Y1 } = this.bounds
-		const mu0 = X0, mu1 = X1, mv0 = Y0 * S, mv1 = Y1 * S + 250 * Cc
+		// the patch of the plane on screen (turned, while the camera turns: see View.disp)
+		let hu = 0, hv = 0
+		for (const [x, y] of [[1, 1], [1, -1]]) {
+			const [a, b] = apply(v.dispInv || IDENTITY, (x * v.W) / 2 / v.scale, (y * v.H) / 2 / v.scale)
+			hu = Math.max(hu, Math.abs(a))
+			hv = Math.max(hv, Math.abs(b))
+		}
+		const u0 = v.cu - hu, u1 = v.cu + hu, v0 = v.cv - hv, v1 = v.cv + hv
+		const ext = this.planeExtent(cam)
 		const inMap = (L, i, j) => {
 			const T = tileSize(L)
-			return (i + 1) * T > mu0 && i * T < mu1 && (j + 1) * T > mv0 && j * T < mv1
+			return (i + 1) * T > ext.u0 && i * T < ext.u1 && (j + 1) * T > ext.v0 && j * T < ext.v1
 		}
 		const want = []
 		const i0 = Math.floor(u0 / T), i1 = Math.floor(u1 / T), j0 = Math.floor(v0 / T), j1 = Math.floor(v1 / T)
 		for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) if (inMap(L, i, j)) want.push([L, i, j])
 
-		// render missing / stale tiles, nearest the centre first
 		const t0 = performance.now()
 		const missing = want.filter(([L, i, j]) => {
-			const t = this.tiles.get(this.tileKey(L, i, j))
+			const t = this.tiles.get(this.tileKey(cam, L, i, j))
 			return !t || t.stale
 		})
-		const cu = view.cu, cv = view.cv
+		const cu = v.cu, cv = v.cv
 		missing.sort((a, b) => Math.hypot((a[1] + 0.5) * T - cu, (a[2] + 0.5) * T - cv) - Math.hypot((b[1] + 0.5) * T - cu, (b[2] + 0.5) * T - cv))
 		let rendered = 0
 		for (const [L, i, j] of missing) {
 			if (rendered > 0 && (performance.now() - t0 > frameBudgetMs || rendered >= maxTiles)) break
-			if (this.renderTile(L, i, j)) rendered++
+			if (this.renderTile(cam, L, i, j)) rendered++
 		}
 		// prefetch: the next level out, and a ring around the view, when idle
-		if (rendered === 0 && performance.now() - t0 < frameBudgetMs * 0.5) {
+		if (prefetch && rendered === 0 && performance.now() - t0 < frameBudgetMs * 0.5) {
 			const pre = []
 			const Lp = Math.max(-6, L - 1), Tp = tileSize(Lp)
 			for (let i = Math.floor(u0 / Tp); i <= Math.floor(u1 / Tp); i++) for (let j = Math.floor(v0 / Tp); j <= Math.floor(v1 / Tp); j++) if (inMap(Lp, i, j)) pre.push([Lp, i, j])
 			for (let i = i0 - 1; i <= i1 + 1; i++) for (let j = j0 - 1; j <= j1 + 1; j++) if ((i < i0 || i > i1 || j < j0 || j > j1) && inMap(L, i, j)) pre.push([L, i, j])
 			for (const [L, i, j] of pre) {
-				const t = this.tiles.get(this.tileKey(L, i, j))
+				const t = this.tiles.get(this.tileKey(cam, L, i, j))
 				if (t && !t.stale) {
 					t.used = this.frame
 					continue
 				}
-				if (this.renderTile(L, i, j)) break
+				if (this.renderTile(cam, L, i, j)) break
 			}
 		}
-		this.pending = missing.length - rendered
+		// keep the tiles of a view being prepared from being evicted before it is shown
+		for (const [L, i, j] of want) {
+			const t = this.tiles.get(this.tileKey(cam, L, i, j))
+			if (t) t.used = this.frame
+		}
+		return { want, L, pending: missing.length - rendered }
+	}
+
+	// Draw the cached tiles for the view, rendering missing ones within a time budget. While the camera turns,
+	// tiles for the view it is turning to are rendered first, so they are ready when it gets there.
+	draw(view, frameBudgetMs, maxTiles = 8) {
+		const gl = this.gl
+		this.frame++
+		const next = view.nextView?.()
+		if (next) {
+			const p = this.prepare(next, Math.max(frameBudgetMs, 12), 24, false)
+			view.nextPending = p.pending
+		}
+		const { want, L, pending } = this.prepare(view, next ? 1 : frameBudgetMs, next ? 1 : maxTiles, !next)
+		this.pending = pending + (next ? view.nextPending : 0)
+		const cam = view.cam
+		const W = view.W, H = view.H
+		const { X0, Y0, X1, Y1 } = this.bounds
 
 		// composite
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -751,18 +789,18 @@ export class MapRenderer {
 		gl.uniform3fv(prog.u.uTint, view.tint)
 		gl.uniform3fv(prog.u.uFog, view.fog)
 		gl.uniform1f(prog.u.uNight, view.night)
-		gl.uniform4f(prog.u.uBounds, X0, Y0 * S, X1, Y1 * S)
+		gl.uniform4f(prog.u.uBounds, X0, Y0, X1, Y1)
+		gl.uniform4fv(prog.u.uCam, cam.u4)
+		gl.uniform4f(prog.u.uView, view.cu, view.cv, (2 * view.scale) / W, (2 * view.scale) / H)
+		gl.uniformMatrix2fv(prog.u.uDisp, false, view.disp || IDENTITY)
 		// ground depth: d = (v/S)*C ; clip z = (d - DMID)/DHALF
-		gl.uniform2f(prog.u.uDepthMap, Cc / S / DHALF, -DMID / DHALF)
+		gl.uniform2f(prog.u.uDepthMap, cam.C / cam.S / DHALF, -DMID / DHALF)
 		gl.uniform1i(prog.u.uColor, 0)
 		gl.uniform1i(prog.u.uEmit, 1)
 		gl.uniform1i(prog.u.uDepth, 2)
 		const drawTile = (t) => {
 			const T = tileSize(t.L)
 			const a = t.i * T, b = t.j * T
-			const x0 = ((a - view.cu) * view.scale * 2) / W, x1 = ((a + T - view.cu) * view.scale * 2) / W
-			const y0 = ((b - view.cv) * view.scale * 2) / H, y1 = ((b + T - view.cv) * view.scale * 2) / H
-			gl.uniform4f(prog.u.uRect, x0, y0, x1, y1)
 			gl.uniform4f(prog.u.uWorld, a, b, a + T, b + T)
 			gl.activeTexture(gl.TEXTURE0)
 			gl.bindTexture(gl.TEXTURE_2D, t.color)
@@ -777,27 +815,25 @@ export class MapRenderer {
 		// fallbacks: coarser cached tiles first, then finer ones, then exact
 		const coarse = new Map(), fine = []
 		for (const [L, i, j] of want) {
-			const t = this.tiles.get(this.tileKey(L, i, j))
+			const t = this.tiles.get(this.tileKey(cam, L, i, j))
 			if (t && !t.stale) continue
-			let found = false
 			for (let k = 1; k <= 8 && L - k >= -6; k++) {
 				const f = 2 ** k
-				const pk = this.tileKey(L - k, Math.floor(i / f), Math.floor(j / f))
+				const pk = this.tileKey(cam, L - k, Math.floor(i / f), Math.floor(j / f))
 				const p = this.tiles.get(pk)
 				if (p) {
 					coarse.set(pk, p)
-					found = true
 					break
 				}
 			}
 			if (L < 4)
 				for (let a = 0; a < 2; a++)
 					for (let b = 0; b < 2; b++) {
-						const c = this.tiles.get(this.tileKey(L + 1, i * 2 + a, j * 2 + b))
+						const c = this.tiles.get(this.tileKey(cam, L + 1, i * 2 + a, j * 2 + b))
 						if (c) fine.push(c)
 					}
 		}
-		const exact = want.map(([L, i, j]) => this.tiles.get(this.tileKey(L, i, j))).filter(Boolean)
+		const exact = want.map(([L, i, j]) => this.tiles.get(this.tileKey(cam, L, i, j))).filter(Boolean)
 		;[...coarse.values()].sort((a, b) => a.L - b.L).forEach(drawTile)
 		fine.forEach(drawTile)
 		exact.forEach(drawTile)

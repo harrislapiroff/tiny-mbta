@@ -96,12 +96,25 @@
 			#zoom button + button { border-top: 1px solid #eef0f1; }
 			#zoom button:hover { background: #f5f7f8; }
 			#zoom button:focus-visible { outline-offset: -2px; }
+			#gl.turning { cursor: ew-resize; }
+			#camera { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 74px); display: flex; flex-direction: column; overflow: hidden; z-index: 9; }
+			#camera button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: #fff; color: #555; font: 600 11px/1 Figtree, system-ui, sans-serif; letter-spacing: .02em; cursor: pointer; }
+			#camera button + button { border-top: 1px solid #eef0f1; }
+			#camera button:hover { background: #f5f7f8; color: #222; }
+			#camera button:focus-visible { outline-offset: -2px; }
+			#camera svg { width: 15px; height: 15px; }
+			#compass svg { width: 18px; height: 18px; transition: none; }
+			#top-view .on, #top-view[aria-pressed="true"] .off { display: none; }
+			#top-view[aria-pressed="true"] .on { display: inline; }
 			@media (max-width: 600px) {
 				#hud { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; }
 				#hud.collapsed { transform: translateY(8px); }
 				.page { max-height: min(40dvh, 380px); }
 				#panel-toggle { top: auto; bottom: max(8px, env(safe-area-inset-bottom)); }
 				#zoom { display: none; }
+				#camera { top: max(8px, env(safe-area-inset-top)); bottom: auto; right: max(8px, env(safe-area-inset-right)); }
+				#camera button { width: 36px; height: 36px; }
+				#turn-left, #turn-right { display: none !important; }
 				#train-preview { height: 70px; margin-top: -14px; }
 				#intro { font-size: 12px; }
 			}
@@ -165,6 +178,12 @@
 			</div>
 		</aside>
 		<button id="panel-toggle" class="panel" type="button" hidden><svg width="12" height="12" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h12M3 9h12M3 13h12" /></svg>Tiny MBTA</button>
+		<div id="camera" class="panel" role="group" aria-label="Camera">
+			<button id="compass" type="button" aria-label="North is up" title="North is up"><svg id="compass-needle" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 1.5 12 9H6z" fill="#d0342c" /><path d="M9 16.5 12 9H6z" fill="#a3abb2" /></svg></button>
+			<button id="turn-left" type="button" aria-label="Turn left" title="Turn left (Q)"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 10.5a5.6 5.6 0 1 0 1.3-5.6L3 6.8" /><path d="M3 3.2v3.6h3.6" /></svg></button>
+			<button id="turn-right" type="button" aria-label="Turn right" title="Turn right (E)"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform: scaleX(-1)"><path d="M3.6 10.5a5.6 5.6 0 1 0 1.3-5.6L3 6.8" /><path d="M3 3.2v3.6h3.6" /></svg></button>
+			<button id="top-view" type="button" aria-label="Bird’s-eye view" aria-pressed="false" title="Bird’s-eye view (T)"><span class="off">2D</span><span class="on">3D</span></button>
+		</div>
 		<div id="zoom" class="panel" role="group" aria-label="Zoom"><button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button><button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (−)">−</button></div>
 		<div id="welcome" role="status" aria-label="Loading the map">
 			<p>Welcome to Tiny MBTA<canvas id="welcome-train" aria-hidden="true"></canvas></p>

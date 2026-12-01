@@ -7,6 +7,7 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 - **Two tracks**: the MBTA publishes one path per line, shared by both directions. Each direction is moved onto its own track using the tracks and tunnels in the map data (`tools/data/tracks.mjs`), so trains pass instead of meeting head-on. On single track they share, as the real ones do.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
+- **Turn and tilt the camera**: the turn buttons by the zoom controls, `Q`/`E`, a two-finger twist or a right-drag (or shift-drag) turn the view in 45° steps; the compass shows north and turns it back up. The *2D* button (or `T`) looks straight down for a bird's-eye map, *3D* tilts it back.
 - **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
 
 ## Running it
@@ -31,7 +32,8 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 
 | URL | Effect |
 | --- | --- |
-| `#lat,lon,zoom` | Opens at that view. The address bar keeps this up to date, so any view can be shared by copying the URL. |
+| `#lat,lon,zoom[,heading[,90]]` | Opens at that view: the heading the camera faces (degrees clockwise from north) and `90` for bird's-eye. The address bar keeps this up to date, so any view can be shared by copying the URL. |
+| `?heading=90`, `?top=1` | Opens facing that way, or looking straight down. |
 | `?sky=day`, `?sky=dusk`, `?sky=night` | Fixes the time of day. |
 | `?snapshot=1` | Dev builds only: replays a saved feed (`public/snapshot.json`), so it works without network access. |
 | `?buses=0` | Hides buses (the panel's toggle is remembered between visits). |
@@ -40,14 +42,14 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 
 ### Keys
 
-Arrow keys pan, `+` and `−` zoom, `0` returns to downtown, `Esc` deselects the train. The line chips in the panel step through that line's trains.
+Arrow keys pan, `+` and `−` zoom, `Q` and `E` turn, `N` turns north up, `T` switches between the tilted and bird's-eye views, `0` returns to downtown, `Esc` deselects the train. The line chips in the panel step through that line's trains.
 
 ## How it works
 
 - **Map data** comes from OpenStreetMap via OpenFreeMap's OpenMapTiles vector tiles (z14), turned by the scripts in `tools/data/` into 112 small region files (`public/map/*.bin`, ~8 MB in all, loaded nearest-first). Buildings carry OSM heights where known; elsewhere heights are estimated from footprint size. Small near-rectangular houses get gabled roofs; trees are scattered by rule (woods, parks, street trees along residential roads).
 - **Rendering** is hand-written WebGL 2. Geometry is meshed in Web Workers, then rendered once into a cache of 512 px tiles (4× MSAA, per-tile shadow maps, emissive and depth channels), so each frame only composites cached tiles and draws the trains. Tile depth is written back during compositing, so trains are hidden by the buildings in front of them and by the ground in tunnels.
 - **Road markings** are drawn in the road shader from a few numbers per segment, worked out when a block is meshed (`junctions()` in `src/mesher.worker.js`). Centre and lane lines stop short of junctions. Crosswalks come from the map: wherever a mapped footpath crosses a road there is a zebra with stop lines before it (about 20,000 of them); only where no footpaths are mapped nearby does a junction with a through street get a made-up one. One-way streets come from the map data too: each side of a divided road gets a yellow line along the median and lanes counted out from it, a plain one-way street just lanes. The data has no lane counts, so the number of lanes follows from the road's class, and pieces of road too short to stripe sensibly (slip roads, rotaries) are left plain.
-- **View**: an orthographic camera looking north and down at 45°. Zoom runs from the whole model fitting the screen to 4 CSS px per metre, as on Tiny SFO.
+- **View**: an orthographic camera looking down at 45° (or straight down), facing any of eight compass points (`src/camera.js`). Zoom runs from the whole model fitting the screen to 4 CSS px per metre, as on Tiny SFO. Each camera has its own tiles in the cache. When the camera turns or tilts, the screen keeps showing the old tiles through a 2D transform that is exact for the ground (buildings lean a little mid-turn), while tiles for the new view are rendered; once they are ready, it switches over.
 - **Trains** are procedural low-poly models of each fleet (Red/Orange/Blue cars, articulated Green Line LRVs, bi-level coaches, cab cars and HSP46-style locomotives, 40 ft and articulated Silver Line buses, the Mattapan PCC streetcar), placed car by car along the MBTA's route shapes. A height profile for each shape (tunnel / surface / bridge) is matched from OSM rail data.
 
 ### Rebuilding the map data
