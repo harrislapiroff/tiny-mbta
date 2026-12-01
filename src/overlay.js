@@ -1,6 +1,7 @@
 // Flat things drawn over the map on a 2D canvas: line routes (fading out as the real tracks become visible),
 // tunnels as dashed x-ray lines, station names and train labels.
-import { S, Cc, kindOf, busName } from './config.js'
+import { kindOf, busName } from './config.js'
+import { plane } from './camera.js'
 
 export class Overlay {
 	constructor(canvas, trains) {
@@ -16,7 +17,8 @@ export class Overlay {
 		const seen = new Set()
 		for (const [rid, r] of Object.entries(T.routes)) {
 			const pats = (r.patterns || []).filter((p) => p.typ === 1 && p.dir === 0)
-			const surface = new Path2D(), tunnel = new Path2D()
+			// runs of [x, y, z] points, above ground or in tunnel; turned into paths for each camera as needed
+			const runs = []
 			for (const p of pats) {
 				const sh = T.shapes.get(p.shape)
 				if (!sh || seen.has(sh.id)) continue
@@ -32,25 +34,36 @@ export class Overlay {
 					if (dev > 2.5 || (sh.Z[i] < -1.5) !== (sh.Z[a] < -1.5)) keep.push(i)
 				}
 				keep.push(sh.n - 1)
+				const pt = (i) => [sh.X[i], sh.Y[i], Math.max(0, sh.Z[i])]
+				let run = null
 				for (const i of keep) {
 					const under = sh.Z[i] < -1.5
-					const u = sh.X[i], v = sh.Y[i] * S + Math.max(0, sh.Z[i]) * Cc
-					const path = under ? tunnel : surface
 					if (mode !== under) {
-						if (prev >= 0) {
-							const pu = sh.X[prev], pv = sh.Y[prev] * S + Math.max(0, sh.Z[prev]) * Cc
-							path.moveTo(pu, pv)
-						} else path.moveTo(u, v)
+						run = { under, pts: [pt(prev >= 0 ? prev : i)] }
+						runs.push(run)
 						mode = under
 					}
-					path.lineTo(u, v)
+					run.pts.push(pt(i))
 					prev = i
 				}
 			}
-			this.routes.push({ id: rid, kind: kindOf(rid), color: r.color, surface, tunnel })
+			this.routes.push({ id: rid, kind: kindOf(rid), color: r.color, runs, paths: new Map() })
 		}
 		this.routes.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 		this.stations = T.stations
+	}
+	// A route's lines in the plane of a camera: { surface, tunnel } paths.
+	paths(r, cam) {
+		let p = r.paths.get(cam.key)
+		if (!p) {
+			p = { surface: new Path2D(), tunnel: new Path2D() }
+			for (const run of r.runs) {
+				const path = run.under ? p.tunnel : p.surface
+				run.pts.forEach(([x, y, z], k) => path[k ? 'lineTo' : 'moveTo'](...plane(cam, x, y, z)))
+			}
+			r.paths.set(cam.key, p)
+		}
+		return p
 	}
 	resize(view) {
 		if (this.c.width !== view.pw || this.c.height !== view.ph) {
@@ -63,8 +76,10 @@ export class Overlay {
 		const dpr = view.dpr, sc = view.scale
 		ctx.setTransform(1, 0, 0, 1, 0, 0)
 		ctx.clearRect(0, 0, this.c.width, this.c.height)
-		// route lines in plane coordinates
-		ctx.setTransform(dpr * sc, 0, 0, -dpr * sc, dpr * (view.W / 2 - view.cu * sc), dpr * (view.H / 2 + view.cv * sc))
+		// route lines in plane coordinates: screen = middle + scale · flip · disp · (p − centre)
+		const cam = view.cam, m = view.disp
+		const A = m[0] * sc, B = -m[1] * sc, Cx = m[2] * sc, D = -m[3] * sc
+		ctx.setTransform(dpr * A, dpr * B, dpr * Cx, dpr * D, dpr * (view.W / 2 - A * view.cu - Cx * view.cv), dpr * (view.H / 2 - B * view.cu - D * view.cv))
 		ctx.lineCap = 'round'
 		ctx.lineJoin = 'round'
 		const far = Math.max(0, Math.min(1, (0.42 - sc) / 0.3))
@@ -73,7 +88,9 @@ export class Overlay {
 		if (b) {
 			ctx.save()
 			ctx.beginPath()
-			ctx.rect(b.X0 + 400, b.Y0 * S + 400, b.X1 - b.X0 - 800, (b.Y1 - b.Y0) * S - 800)
+			const corners = [[b.X0 + 400, b.Y0 + 400], [b.X1 - 400, b.Y0 + 400], [b.X1 - 400, b.Y1 - 400], [b.X0 + 400, b.Y1 - 400]]
+			corners.forEach(([x, y], k) => ctx[k ? 'lineTo' : 'moveTo'](...plane(cam, x, y)))
+			ctx.closePath()
 			ctx.clip()
 		}
 		if (far > 0.01) {
@@ -81,11 +98,12 @@ export class Overlay {
 			for (const r of this.routes) {
 				const w = r.kind === 'CR' ? 2.2 : r.kind === 'Green' ? 2.8 : 3.4
 				ctx.strokeStyle = night > 0.5 ? 'rgba(20,24,40,0.6)' : 'rgba(255,255,255,0.85)'
+				const { surface } = this.paths(r, cam)
 				ctx.lineWidth = (w + 2.5) / sc
-				ctx.stroke(r.surface)
+				ctx.stroke(surface)
 				ctx.strokeStyle = r.color
 				ctx.lineWidth = w / sc
-				ctx.stroke(r.surface)
+				ctx.stroke(surface)
 			}
 		}
 		// tunnels: always, as a quiet dashed x-ray
@@ -95,7 +113,7 @@ export class Overlay {
 			if (r.kind === 'CR') continue
 			ctx.strokeStyle = r.color
 			ctx.lineWidth = (2.2 + far * 0.8) / sc
-			ctx.stroke(r.tunnel)
+			ctx.stroke(this.paths(r, cam).tunnel)
 		}
 		ctx.setLineDash([])
 		ctx.globalAlpha = 1

@@ -86,7 +86,7 @@ export class UI {
 					if (box.top > v.H * 0.3) dv = (v.H - box.top) / 2
 					else if (box.right < v.W * 0.5) du = -box.right / 2
 				}
-				return [x + du / v.scale, y * Math.SQRT1_2 + Math.max(0, z) * Math.SQRT1_2 - dv / v.scale]
+				return [x, y, z, -du, -dv]
 			}
 		} else this.view.follow = null
 	}

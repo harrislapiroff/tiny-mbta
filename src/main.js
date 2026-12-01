@@ -2,7 +2,8 @@ import { createGL } from './gl.js'
 import { MapRenderer } from './map.js'
 import { View } from './view.js'
 import { skyState } from './sky.js'
-import { S, project, unproject, hex } from './config.js'
+import { project, unproject, hex } from './config.js'
+import { TILT, TOP } from './camera.js'
 import { Trains } from './trains.js'
 import { Overlay } from './overlay.js'
 import { UI } from './ui.js'
@@ -52,31 +53,28 @@ const START = { lon: -71.0605, lat: 42.3555, scale: 0.55 }
 
 async function boot() {
 	await Promise.all([map.load(), trains.load()])
-	view.setBounds(map.bounds)
-	view.resize()
-	const [x, y] = project(START.lon, START.lat)
-	view.cu = x
-	view.cv = y * S
+	// the camera: ?heading=90 and ?top=1, or from a shared view's hash (below)
+	let heading = Number(params.get('heading')) || 0, top = params.get('top') === '1'
+	let at = project(START.lon, START.lat)
 	view.scale = Number(params.get('z')) || START.scale
 	if (params.get('at')) {
 		const [lon, lat] = params.get('at').split(',').map(Number)
-		const [ax, ay] = project(lon, lat)
-		view.cu = ax
-		view.cv = ay * S
+		at = project(lon, lat)
 	}
-	if (params.get('xy')) {
-		const [ax, ay] = params.get('xy').split(',').map(Number)
-		view.cu = ax
-		view.cv = ay * S
-	}
-	// a shared view: #lat,lon,zoom (kept up to date as the map is moved)
+	if (params.get('xy')) at = params.get('xy').split(',').map(Number)
+	// a shared view: #lat,lon,zoom[,heading[,tilt]] (kept up to date as the map is moved)
 	const shared = location.hash.slice(1).split(',').map(Number)
-	if (shared.length === 3 && shared.every(Number.isFinite)) {
-		const [hx, hy] = project(shared[1], shared[0])
-		view.cu = hx
-		view.cv = hy * S
+	if (shared.length >= 3 && shared.length <= 5 && shared.every(Number.isFinite)) {
+		at = project(shared[1], shared[0])
 		view.scale = shared[2]
+		if (shared.length >= 4) heading = shared[3]
+		top = shared[4] === TOP
 	}
+	view.setCamera(heading, top ? TOP : TILT, false)
+	view.switchCamera()
+	view.setBounds(map.bounds)
+	view.resize()
+	view.lookAt(...at)
 	view.clamp()
 	trains.mapBounds = map.bounds
 	// buses can be hidden (the panel's toggle, remembered; or ?buses=0)
@@ -85,13 +83,14 @@ async function boot() {
 		buses ??= localStorage.getItem('tiny-mbta:buses')
 	} catch {}
 	trains.showBuses = buses !== '0'
-	if (params.has('clean')) for (const id of ['hud', 'zoom', 'panel-toggle']) document.getElementById(id).style.display = 'none'
+	if (params.has('clean')) for (const id of ['hud', 'zoom', 'camera', 'panel-toggle']) document.getElementById(id).style.display = 'none'
 	overlay = new Overlay(document.getElementById('labels'), trains)
 	ui = new UI(trains, view)
 	view.attach((x, y) => pick(x, y, true))
 	view.hover = (x, y) => canvas.classList.toggle('clickable', !!pick(x, y, false))
 	document.getElementById('zoom-in').onclick = () => view.animateTo(view.cu, view.cv, view.scale * 1.8, 350)
 	document.getElementById('zoom-out').onclick = () => view.animateTo(view.cu, view.cv, view.scale / 1.8, 350)
+	cameraControls()
 	window.addEventListener('resize', () => view.resize())
 	window.addEventListener('keydown', (e) => {
 		if (e.target.closest?.('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return
@@ -111,8 +110,29 @@ async function boot() {
 // Back to the opening view of downtown.
 function home() {
 	trains.select(null)
-	const [x, y] = project(START.lon, START.lat)
-	view.animateTo(x, y * S, START.scale, reducedMotion ? 0 : 700)
+	view.animateTo(...view.planeAt(...project(START.lon, START.lat)), START.scale, reducedMotion ? 0 : 700)
+}
+
+// The compass (shows north; turns the map back to north) and its turn and bird's-eye buttons.
+function cameraControls() {
+	const $ = (id) => document.getElementById(id)
+	const needle = $('compass-needle'), compass = $('compass'), topBtn = $('top-view')
+	$('turn-left').onclick = () => view.rotateBy(-45)
+	$('turn-right').onclick = () => view.rotateBy(45)
+	compass.onclick = () => view.setHeading(0)
+	topBtn.onclick = () => view.setTop(!view.top)
+	const sync = () => {
+		// the needle follows what is on screen, so it turns with the map as it moves
+		needle.style.transform = `rotate(${-view.shown.heading}deg)`
+		const north = Math.round(view.heading) % 360 === 0
+		compass.setAttribute('aria-label', north ? 'North is up' : 'Turn north up')
+		compass.title = north ? 'North is up' : 'Turn north up (N)'
+		compass.classList.toggle('turned', !north)
+		topBtn.setAttribute('aria-pressed', view.top ? 'true' : 'false')
+		topBtn.title = view.top ? 'Tilted view (T)' : 'Bird’s-eye view (T)'
+	}
+	view.onCamera = sync
+	sync()
 }
 
 // Keep the address bar pointing at the current view, once it has come to rest.
@@ -123,8 +143,9 @@ function shareView(now, moving) {
 		return
 	}
 	if (now - hashSettle < 500) return
-	const [lon, lat] = unproject(view.cu, view.cv / S)
-	const h = `#${lat.toFixed(5)},${lon.toFixed(5)},${view.scale.toFixed(3)}`
+	const [lon, lat] = unproject(...view.groundCenter())
+	const cam = view.top ? `,${Math.round(view.heading)},${TOP}` : view.heading ? `,${Math.round(view.heading)}` : ''
+	const h = `#${lat.toFixed(5)},${lon.toFixed(5)},${view.scale.toFixed(3)}${cam}`
 	if (h === hashed) return
 	hashed = h
 	hashSettle = now // also spaces out writes: browsers throttle replaceState
@@ -161,7 +182,7 @@ function loop(now) {
 	const dt = Math.min(0.1, (now - lastT) / 1000)
 	lastT = now
 	view.step(now, dt)
-	map.pumpRegions(view.cu, view.cv / S)
+	map.pumpRegions(...view.groundCenter())
 	const sky = skyState(Date.now())
 	view.tint = sky.tint
 	view.night = sky.night
@@ -172,7 +193,7 @@ function loop(now) {
 	gl.depthMask(true)
 	gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
 	// spend more of the frame on tiles while the cover is up or the view is still
-	const moving = view.dragging || view.zoomAnim || view.vel[0] || view.vel[1] || view.follow || now - (view.touched || 0) < 250
+	const moving = view.dragging || view.zoomAnim || view.vel[0] || view.vel[1] || view.follow || view.turning || now - (view.touched || 0) < 250
 	const budget = !opened ? 40 : moving ? 3 : 6
 	const pending = map.draw(view, budget, !opened ? 64 : moving ? (map.mobile ? 1 : 2) : 4)
 	trains.update(dt)

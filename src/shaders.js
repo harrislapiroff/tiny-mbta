@@ -1,12 +1,10 @@
 // All GLSL for the map. Tiles are rendered once into a cache with these, then composited every frame.
-import { S, Cc, SUN } from './config.js'
+import { SUN } from './config.js'
 
 const f = (x) => x.toFixed(6)
 export const COMMON = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
-const float SN = ${f(S)};
-const float CS = ${f(Cc)};
 const vec3 SUN = vec3(${f(SUN[0])}, ${f(SUN[1])}, ${f(SUN[2])});
 uniform vec3 uBlock;      // block origin relative to the reference point
 uniform vec3 uProj;       // clip scale: x, y, depth
@@ -15,8 +13,14 @@ uniform vec2 uCenter;     // tile centre offset in (u, v) from the reference poi
 uniform mat4 uLight;      // relative position -> light clip
 uniform vec3 uRef;        // reference point in world metres
 uniform float uPpm;       // device pixels per metre in the target
+uniform vec4 uCam;        // the camera (see camera.js): screen right on the ground (x, y), sin and cos of the elevation
+#define SN uCam.z
+#define CS uCam.w
+// ground coordinates across the view (a) and away from the viewer (b)
+vec2 viewAB(vec2 p) { return vec2(dot(p, uCam.xy), dot(p, vec2(-uCam.y, uCam.x))); }
 vec4 projectRel(vec3 pr) {
-	float u = pr.x - uCenter.x, v = pr.y * SN + pr.z * CS - uCenter.y, d = pr.y * CS - pr.z * SN + uDepthOff;
+	vec2 ab = viewAB(pr.xy);
+	float u = ab.x - uCenter.x, v = ab.y * SN + pr.z * CS - uCenter.y, d = ab.y * CS - pr.z * SN + uDepthOff;
 	return vec4(u * uProj.x, v * uProj.y, d * uProj.z, 1.0);
 }
 `
@@ -392,8 +396,9 @@ void main() {
 	if (uShadowPass == 1) { if (rr > 1.0) discard; oColor = packD(gl_FragCoord.z); oEmit = vec4(0.0); gl_FragDepth = gl_FragCoord.z; return; }
 	if (cov <= 0.0) discard;
 	float nz = sqrt(max(0.0, 1.0 - min(rr, 1.0) * min(rr, 1.0)));
-	// view space -> world: right (1,0,0), up (0,SN,CS), toward camera (0,-CS,SN)
-	vec3 n = normalize(vec3(pc.x, pc.y * SN - nz * CS, pc.y * CS + nz * SN));
+	// view space -> world: right (r, 0), up (f·SN, CS), toward the camera (−f·CS, SN)
+	vec2 r = uCam.xy, fw = vec2(-uCam.y, uCam.x);
+	vec3 n = normalize(vec3(r * pc.x + fw * (pc.y * SN - nz * CS), pc.y * CS + nz * SN));
 	// clumpy leaves
 	float leaf = vnoise(pc * 3.2 + rnd * 40.0) - 0.5;
 	n = normalize(n + vec3(leaf * 0.5, leaf * 0.35, 0.0));
@@ -405,7 +410,7 @@ void main() {
 	vec3 c = base * light(n, sh) * (0.8 + 0.3 * smoothstep(-0.6, 0.8, n.z));
 	oColor = vec4(c, cov);
 	oEmit = vec4(0.0);
-	float d = (vCenter.y * CS - vCenter.z * SN + uDepthOff - nz * vR) * uProj.z;
+	float d = (viewAB(vCenter.xy).y * CS - vCenter.z * SN + uDepthOff - nz * vR) * uProj.z;
 	gl_FragDepth = d * 0.5 + 0.5;
 }`
 
@@ -434,14 +439,15 @@ void main() {
 export const COMP_VS = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 aCorner;
-uniform vec4 uRect;   // clip-space rect: x0, y0, x1, y1
-uniform vec4 uWorld;  // world (u,v) of the tile: u0, v0, u1, v1
+uniform vec4 uWorld;  // plane (u, v) of the tile: u0, v0, u1, v1
+uniform vec4 uView;   // plane centre of the screen (u, v), clip units per metre (x, y)
+uniform mat2 uDisp;   // plane -> displayed plane, while the camera turns (see camera.js transition())
 out vec2 vUV;
 out vec2 vUVW;
 void main() {
 	vUV = aCorner;
 	vUVW = mix(uWorld.xy, uWorld.zw, aCorner);
-	gl_Position = vec4(mix(uRect.xy, uRect.zw, aCorner), 0.0, 1.0);
+	gl_Position = vec4(uDisp * (vUVW - uView.xy) * uView.zw, 0.0, 1.0);
 }`
 export const COMP_FS = /* glsl */ `#version 300 es
 precision highp float;
@@ -452,7 +458,8 @@ uniform float uHasDepth;
 uniform vec3 uTint;
 uniform vec3 uFog;
 uniform float uNight;
-uniform vec4 uBounds;  // u0, v0, u1, v1 of the map
+uniform vec4 uBounds;  // x0, y0, x1, y1 of the map, in world metres
+uniform vec4 uCam;     // as in COMMON
 uniform vec2 uDepthMap; // ground depth = (v / SN) * CS: clip z = v * a + b
 in vec2 vUV;
 in vec2 vUVW;
@@ -461,8 +468,10 @@ void main() {
 	vec3 c = texture(uColor, vUV).rgb;
 	float e = texture(uEmit, vUV).r;
 	vec3 col = c * uTint + e * vec3(1.0, 0.78, 0.47) * uNight * 1.35;
-	// fade out at the edges of the model
-	vec2 dl = vUVW - uBounds.xy, dh = uBounds.zw - vUVW;
+	// fade out at the edges of the model (measured on the ground, whichever way the camera faces)
+	vec2 r = uCam.xy, fw = vec2(-uCam.y, uCam.x);
+	vec2 g = r * vUVW.x + fw * (vUVW.y / uCam.z);
+	vec2 dl = g - uBounds.xy, dh = uBounds.zw - g;
 	float edge = min(min(dl.x, dh.x), min(dl.y, dh.y));
 	float k = smoothstep(0.0, 900.0, edge);
 	col = mix(uFog, col, k);

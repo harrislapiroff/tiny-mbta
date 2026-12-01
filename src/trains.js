@@ -1,6 +1,7 @@
 // Live MBTA trains: feed, track snapping, extrapolated motion and rendering.
 import { program, buffer } from './gl.js'
-import { S, Cc, SUN, project, hex, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
+import { SUN, project, hex, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
+import { plane, depth, IDENTITY } from './camera.js'
 import { Shape, undelta, profile, profileAt, bearingToHeading, turnToward } from './motion.js'
 import { transitCar, coach, cabCar, locomotive, bus, pcc, CAR } from './models.js'
 import { DEPTH_MIN, DEPTH_MAX } from './map.js'
@@ -586,12 +587,21 @@ export class Trains {
 	// ---------------------------------------------------------------- rendering
 	initGL() {
 		const gl = this.gl
+		// positions relative to the ground in the middle of the screen -> clip space, for the map's camera (see camera.js)
+		const PROJECT = `uniform vec3 uProj; uniform float uDepthOff; uniform vec4 uCam; uniform mat2 uDisp;
+vec4 project(vec3 pr, float dz) {
+	vec2 ab = vec2(dot(pr.xy, uCam.xy), dot(pr.xy, vec2(-uCam.y, uCam.x)));
+	vec2 q = uDisp * vec2(ab.x, ab.y * uCam.z + pr.z * uCam.w);
+	float d = ab.y * uCam.w - pr.z * uCam.z + uDepthOff + dz;
+	return vec4(q * uProj.xy, d * uProj.z, 1.0);
+}`
 		const VS = `#version 300 es
 precision highp float;
 in vec3 aPos; in vec3 aN; in vec3 aCol; in float aEmit;
 in vec4 iPos;   // x, y, z relative to the view reference, heading
 in vec4 iMisc;  // pitch, alpha, highlight, ghost
-uniform vec3 uProj; uniform float uDepthOff; uniform float uScale;
+uniform float uScale;
+${PROJECT}
 out vec3 vN; out vec3 vCol; out float vEmit; out float vAlpha; out float vHi; out float vGhost; out float vZ;
 void main(){
 	float c = cos(iPos.w), s = sin(iPos.w), cp = cos(iMisc.x), sp = sin(iMisc.x);
@@ -603,8 +613,7 @@ void main(){
 	vN = vec3(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
 	vec3 pr = iPos.xyz + w;
 	vCol = aCol; vEmit = aEmit; vAlpha = iMisc.y; vHi = iMisc.z; vGhost = iMisc.w; vZ = pr.z;
-	float u = pr.x, v = pr.y * ${S.toFixed(6)} + pr.z * ${Cc.toFixed(6)}, d = pr.y * ${Cc.toFixed(6)} - pr.z * ${S.toFixed(6)} + uDepthOff;
-	gl_Position = vec4(u * uProj.x, v * uProj.y, d * uProj.z, 1.0);
+	gl_Position = project(pr, 0.0);
 }`
 		const FS = `#version 300 es
 precision highp float;
@@ -633,7 +642,8 @@ void main(){
 		const SVS = `#version 300 es
 precision highp float;
 in vec2 aC; in vec4 iPos; in vec4 iDim; // x,y,z rel, heading ; length, width, height, alpha
-uniform vec3 uProj; uniform float uDepthOff; uniform vec2 uShadowDir;
+uniform vec2 uShadowDir;
+${PROJECT}
 out vec2 vL; out vec2 vDim; out float vA;
 void main(){
 	float c = cos(iPos.w), s = sin(iPos.w);
@@ -642,8 +652,7 @@ void main(){
 	vL = l; vDim = iDim.xy * 0.5; vA = iDim.w;
 	vec2 off = uShadowDir * iDim.z * 0.55;
 	vec3 pr = vec3(iPos.x + l.x * c - l.y * s + off.x, iPos.y + l.x * s + l.y * c + off.y, iPos.z + 0.06);
-	float u = pr.x, v = pr.y * ${S.toFixed(6)} + pr.z * ${Cc.toFixed(6)}, d = pr.y * ${Cc.toFixed(6)} - pr.z * ${S.toFixed(6)} + uDepthOff;
-	gl_Position = vec4(u * uProj.x, v * uProj.y, d * uProj.z, 1.0);
+	gl_Position = project(pr, 0.0);
 }`
 		const SFS = `#version 300 es
 precision highp float;
@@ -657,12 +666,12 @@ void main(){
 		this.shadowProg = program(gl, SVS, SFS, 'trainShadow')
 		const GVS = `#version 300 es
 precision highp float;
-in vec4 iG; in vec4 iC; uniform vec3 uProj; uniform float uDepthOff; uniform float uPx;
+in vec4 iG; in vec4 iC; uniform float uPx;
+${PROJECT}
 out vec4 vC;
 void main(){
 	vec3 pr = iG.xyz;
-	float u = pr.x, v = pr.y * ${S.toFixed(6)} + pr.z * ${Cc.toFixed(6)}, d = pr.y * ${Cc.toFixed(6)} - pr.z * ${S.toFixed(6)} + uDepthOff - 2.0;
-	gl_Position = vec4(u * uProj.x, v * uProj.y, d * uProj.z, 1.0);
+	gl_Position = project(pr, -2.0);
 	gl_PointSize = iG.w * uPx;
 	vC = iC;
 }`
@@ -742,9 +751,12 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 	// Build per-frame instance lists. Returns the screen-space car list for picking/labels.
 	draw(view, mapBounds) {
 		const gl = this.gl
-		const refX = view.cu, refY = view.cv / S
+		const cam = view.cam
+		const [refX, refY] = view.groundCenter()
 		const W = view.W, H = view.H
-		const hu = W / 2 / view.scale + 60, hv = H / 2 / view.scale + 60
+		let hu = W / 2 / view.scale + 60, hv = H / 2 / view.scale + 60
+		// while the camera turns, the screen covers a turned (and stretched) patch of the plane
+		if (view.disp !== IDENTITY) hu = hv = Math.hypot(hu, hv) * 1.5
 		// model scale: at far zooms, trains are drawn larger than life so they stay legible
 		const minPx = 9 // a car is at least this many CSS px long
 		const exag = Math.max(1, Math.min(9, minPx / (21 * view.scale)))
@@ -772,7 +784,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			let gap = 0
 			for (const c of cars) {
 				c.len2 = c.len
-				const u = c.x, v = c.y * S + c.z * Cc
+				const [u, v] = plane(cam, c.x, c.y, c.z)
 				if (Math.abs(u - view.cu) > hu + 200 * exag || Math.abs(v - view.cv) > hv + 200 * exag) continue
 				if (c.x < mapBounds.X0 - 300 || c.x > mapBounds.X1 + 300 || c.y < mapBounds.Y0 - 300 || c.y > mapBounds.Y1 + 300) continue
 				any = true
@@ -830,7 +842,13 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			}
 		}
 		const proj = [(2 * view.scale) / W, (2 * view.scale) / H, 1 / DHALF]
-		const depthOff = refY * Cc - DMID
+		const depthOff = depth(cam, refX, refY, 0) - DMID
+		const setView = (p) => {
+			gl.uniform3fv(p.u.uProj, proj)
+			gl.uniform1f(p.u.uDepthOff, depthOff)
+			gl.uniform4fv(p.u.uCam, cam.u4)
+			gl.uniformMatrix2fv(p.u.uDisp, false, view.disp)
+		}
 		// blob shadows
 		gl.enable(gl.DEPTH_TEST)
 		gl.depthFunc(gl.LEQUAL)
@@ -840,8 +858,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		if (ns) {
 			const p = this.shadowProg
 			gl.useProgram(p.p)
-			gl.uniform3fv(p.u.uProj, proj)
-			gl.uniform1f(p.u.uDepthOff, depthOff)
+			setView(p)
 			const hor = Math.hypot(SUN[0], SUN[1])
 			const k = hor / SUN[2]
 			gl.uniform2f(p.u.uShadowDir, (-SUN[0] / hor) * k, (-SUN[1] / hor) * k)
@@ -857,8 +874,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		gl.enable(gl.CULL_FACE)
 		const p = this.prog
 		gl.useProgram(p.p)
-		gl.uniform3fv(p.u.uProj, proj)
-		gl.uniform1f(p.u.uDepthOff, depthOff)
+		setView(p)
 		gl.uniform1f(p.u.uScale, exag)
 		gl.uniform3fv(p.u.uTint, view.tint)
 		gl.uniform1f(p.u.uNight, night)
@@ -891,8 +907,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		if (ng) {
 			const g = this.glowProg
 			gl.useProgram(g.p)
-			gl.uniform3fv(g.u.uProj, proj)
-			gl.uniform1f(g.u.uDepthOff, depthOff)
+			setView(g)
 			gl.uniform1f(g.u.uPx, view.scale * view.dpr * 2.2)
 			gl.enable(gl.BLEND)
 			gl.blendFunc(gl.ONE, gl.ONE)
