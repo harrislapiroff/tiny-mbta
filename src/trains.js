@@ -6,8 +6,7 @@ import { DEPTH_MIN, DEPTH_MAX } from './map.js'
 
 const API = 'https://api-v3.mbta.com'
 const DMID = (DEPTH_MIN + DEPTH_MAX) / 2, DHALF = (DEPTH_MAX - DEPTH_MIN) / 2
-const RAPID = ['Red', 'Orange', 'Blue']
-export const kindOf = (route) => (route?.startsWith('CR-') ? 'CR' : route)
+export const kindOf = (route) => (route?.startsWith('CR-') ? 'CR' : route?.startsWith('Green-') ? 'Green' : route)
 
 // ------------------------------------------------------------------ shapes
 class Shape {
@@ -118,6 +117,7 @@ const PARAMS = {
 	Red: { a: 1.0, vmax: 24, dwell: 25 },
 	Orange: { a: 1.0, vmax: 24, dwell: 25 },
 	Blue: { a: 1.0, vmax: 22, dwell: 22 },
+	Green: { a: 0.9, vmax: 17, dwell: 20 },
 	CR: { a: 0.55, vmax: 35, dwell: 45 },
 }
 
@@ -152,7 +152,7 @@ export class Trains {
 			e.x += s.x
 			e.y += s.y
 			e.n++
-			if (s.vt === 1) e.rapid = true
+			if (s.vt === 1 || s.vt === 0) e.rapid = true
 			if (s.vt === 2) e.cr = true
 		}
 		this.stations = [...st.values()].map((e) => ({ ...e, x: e.x / e.n, y: e.y / e.n }))
@@ -196,7 +196,7 @@ export class Trains {
 		try {
 			const fields =
 				'fields[vehicle]=bearing,carriages,current_status,current_stop_sequence,direction_id,label,latitude,longitude,speed,updated_at,occupancy_status,revenue,trip,stop,route&fields[trip]=headsign,name,direction_id,shape,route_pattern'
-			const j = await this.get(`/vehicles?filter[route_type]=1,2&include=trip&${fields}`)
+			const j = await this.get(`/vehicles?filter[route_type]=0,1,2&include=trip&${fields}`)
 			this.checkClock(j)
 			this.ingestVehicles(j)
 			this.status = { ok: true, last: Date.now() }
@@ -451,7 +451,7 @@ export class Trains {
 		if (!sh) return []
 		const kind = rec.kind
 		const spec = CAR[kind]
-		const n = Math.max(kind === 'CR' ? 4 : 2, Math.min(kind === 'CR' ? 10 : 8, rec.carriages.length || (kind === 'Blue' ? 6 : 6)))
+		const n = kind === 'Green' ? Math.max(1, Math.min(3, rec.carriages.length || 2)) : Math.max(kind === 'CR' ? 4 : 2, Math.min(kind === 'CR' ? 10 : 8, rec.carriages.length || 6))
 		const cars = []
 		let s = rec.sDisp
 		const outbound = rec.dir === 0
@@ -598,10 +598,11 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			gl.bindVertexArray(null)
 			this.meshes[key] = { vao, ib, n: m.i.length, model: m, data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
 		}
-		this.colors = { Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', CR: '#80276C' }
+		this.colors = { Red: '#DA291C', Orange: '#ED8B00', Blue: '#003DA5', Green: '#00843D', CR: '#80276C' }
 		add('Red', transitCar('Red', this.colors.Red))
 		add('Orange', transitCar('Orange', this.colors.Orange))
 		add('Blue', transitCar('Blue', this.colors.Blue))
+		add('Green', transitCar('Green', this.colors.Green))
 		add('coach', coach(this.colors.CR))
 		add('cab', cabCar(this.colors.CR))
 		add('loco', locomotive(this.colors.CR))

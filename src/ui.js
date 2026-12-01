@@ -10,8 +10,8 @@ const OCC = {
 	EMPTY: 'Empty', MANY_SEATS_AVAILABLE: 'Many seats', FEW_SEATS_AVAILABLE: 'Few seats', STANDING_ROOM_ONLY: 'Standing room',
 	CRUSHED_STANDING_ROOM_ONLY: 'Very crowded', FULL: 'Full', NOT_ACCEPTING_PASSENGERS: 'Not boarding',
 }
-const LINE_NAME = { Red: 'Red Line', Orange: 'Orange Line', Blue: 'Blue Line' }
-const FLEET = { Red: 'Red Line car', Orange: 'CRRC Orange Line car', Blue: 'Siemens Blue Line car', CR: 'Bi-level coaches' }
+const LINE_NAME = { Red: 'Red Line', Orange: 'Orange Line', Blue: 'Blue Line', Green: 'Green Line' }
+const FLEET = { Red: 'Red Line car', Orange: 'CRRC Orange Line car', Blue: 'Siemens Blue Line car', Green: 'Light rail vehicles', CR: 'Bi-level coaches' }
 
 export class UI {
 	constructor(trains, view) {
@@ -61,7 +61,7 @@ export class UI {
 	refresh(tick) {
 		const T = this.trains
 		// home: live counts
-		const counts = { Red: 0, Orange: 0, Blue: 0, CR: 0 }
+		const counts = { Red: 0, Orange: 0, Blue: 0, Green: 0, CR: 0 }
 		for (const r of T.vehicles.values()) if (r.missing < 3 && counts[r.kind] !== undefined) counts[r.kind]++
 		$('counts').innerHTML = Object.entries(counts)
 			.map(([k, n]) => `<span class="chip"><i style="background:${T.colors[k]}"></i>${k === 'CR' ? 'Commuter Rail' : k} <b>${n}</b></span>`)
@@ -85,7 +85,7 @@ export class UI {
 		}
 		const isCR = rec.kind === 'CR'
 		const route = T.routes[rec.route]
-		$('train-title').textContent = isCR ? `${route?.name?.replace(' Line', '') || 'Commuter Rail'} ${rec.tripName || ''}`.trim() : LINE_NAME[rec.kind]
+		$('train-title').textContent = isCR ? `${route?.name?.replace(' Line', '') || 'Commuter Rail'} ${rec.tripName || ''}`.trim() : rec.kind === 'Green' ? `Green Line ${rec.route.slice(6)}` : LINE_NAME[rec.kind]
 		$('train-title').style.setProperty('--c', T.colors[rec.kind])
 		this.preview.set(rec.kind, T.colors[rec.kind], isCR ? (rec.dir === 0 ? 'loco' : 'cab') : rec.kind)
 		const dest = rec.headsign || route?.dest?.[rec.dir] || ''
@@ -112,8 +112,8 @@ export class UI {
 		const cars = rec.carriages.map((c) => c.label).filter(Boolean)
 		const occ = rec.carriages.map((c) => c.occupancy_status).find((o) => o && o !== 'NO_DATA_AVAILABLE') || rec.occupancy
 		const rows = [
-			['Train', isCR ? `${rec.tripName ? 'Train ' + rec.tripName : ''}${rec.label ? ` · ${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}` : ''}` : `Car ${rec.label}`],
-			['Cars', cars.length ? (cars.length > 4 && !isCR ? `${cars.length} · ${cars.join(' ')}` : `${cars.length}`) : '—'],
+			['Train', rec.kind === 'Green' ? `Branch ${rec.route.slice(6)}` : isCR ? `${rec.tripName ? 'Train ' + rec.tripName : ''}${rec.label ? ` · ${isLoco(rec.label) ? 'Locomotive' : 'Car'} ${rec.label}` : ''}` : `Car ${rec.label}`],
+			['Cars', cars.length ? ((cars.length > 4 || rec.kind === 'Green') && !isCR ? `${cars.length} · ${cars.join(' ')}` : `${cars.length}`) : '—'],
 			['Equipment', FLEET[rec.kind]],
 			['Speed', rec.status === 'STOPPED_AT' || mph < 1 ? 'Stopped' : `${mph} mph`],
 		]

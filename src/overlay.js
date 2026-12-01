@@ -12,7 +12,7 @@ export class Overlay {
 	build() {
 		const T = this.trains
 		this.routes = []
-		const order = ['CR', 'Blue', 'Orange', 'Red']
+		const order = ['CR', 'Green', 'Blue', 'Orange', 'Red']
 		const seen = new Set()
 		for (const [rid, r] of Object.entries(T.routes)) {
 			const pats = (r.patterns || []).filter((p) => p.typ === 1 && p.dir === 0)
@@ -47,7 +47,7 @@ export class Overlay {
 					prev = i
 				}
 			}
-			this.routes.push({ id: rid, kind: rid.startsWith('CR-') ? 'CR' : rid, color: r.color, surface, tunnel })
+			this.routes.push({ id: rid, kind: rid.startsWith('CR-') ? 'CR' : rid.startsWith('Green-') ? 'Green' : rid, color: r.color, surface, tunnel })
 		}
 		this.routes.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 		this.stations = T.stations
@@ -79,7 +79,7 @@ export class Overlay {
 		if (far > 0.01) {
 			ctx.globalAlpha = far * 0.95
 			for (const r of this.routes) {
-				const w = r.kind === 'CR' ? 2.2 : 3.4
+				const w = r.kind === 'CR' ? 2.2 : r.kind === 'Green' ? 2.8 : 3.4
 				ctx.strokeStyle = night > 0.5 ? 'rgba(20,24,40,0.6)' : 'rgba(255,255,255,0.85)'
 				ctx.lineWidth = (w + 2.5) / sc
 				ctx.stroke(r.surface)
@@ -145,7 +145,7 @@ export class Overlay {
 			const rec = t.rec
 			const sel = this.trains.selected === rec.id
 			if (!labelTrains && !sel) continue
-			const text = rec.kind === 'CR' ? `${rec.tripName ? rec.tripName + ' · ' : ''}${rec.headsign || ''}` : rec.headsign || rec.route
+			const text = rec.kind === 'CR' ? `${rec.tripName ? rec.tripName + ' · ' : ''}${rec.headsign || ''}` : rec.kind === 'Green' ? `${rec.route.slice(6)} · ${rec.headsign || ''}` : rec.headsign || rec.route
 			if (!text) continue
 			trainLabels.push({ t, text, sel })
 		}

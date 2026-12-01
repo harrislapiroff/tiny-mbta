@@ -76,9 +76,9 @@ const GLASS = hexf('#26303a'), DOOR = hexf('#b5babe'), BLACK = hexf('#1c1f23'), 
 // Rapid transit car. kind: 'Red' | 'Orange' | 'Blue'
 export function transitCar(kind, color) {
 	const c = hexf(color)
-	const L = kind === 'Blue' ? 14.8 : kind === 'Orange' ? 21.3 : 21.0
-	const W = kind === 'Blue' ? 2.84 : 3.05
-	const H = 3.62
+	const L = kind === 'Blue' ? 14.8 : kind === 'Orange' ? 21.3 : kind === 'Green' ? 22.6 : 21.0
+	const W = kind === 'Blue' ? 2.84 : kind === 'Green' ? 2.65 : 3.05
+	const H = kind === 'Green' ? 3.45 : 3.62
 	const b = new B()
 	const x0 = -L / 2, x1 = L / 2, w = W / 2
 	const zb = 1.0 // floor
@@ -86,7 +86,7 @@ export function transitCar(kind, color) {
 	b.box(x0 + 0.6, x1 - 0.6, -w * 0.82, w * 0.82, 0.35, zb, UNDER)
 	for (const tx of [x0 + L * 0.18, x1 - L * 0.18]) b.box(tx - 1.3, tx + 1.3, -w * 0.78, w * 0.78, 0.0, 0.75, TRUCK)
 	// body bands
-	const body = kind === 'Blue' ? hexf('#e7e9ea') : STEEL
+	const body = kind === 'Blue' || kind === 'Green' ? hexf('#e7e9ea') : STEEL
 	b.box(x0, x1, -w, w, zb, H - 0.35, body, { top: ROOF })
 	b.roof(x0, x1, w, H - 0.35, 0.35, ROOF)
 	// stripe below the windows and the window band
@@ -94,7 +94,7 @@ export function transitCar(kind, color) {
 	b.sidePanel(x0 + 0.02, x1 - 0.02, zw0 - 0.32, zw0 - 0.08, w, c)
 	if (kind !== 'Orange') b.sidePanel(x0 + 0.02, x1 - 0.02, zw1 + 0.12, zw1 + 0.3, w, c)
 	// windows between doors
-	const nd = kind === 'Blue' ? 2 : 3
+	const nd = kind === 'Blue' ? 2 : kind === 'Green' ? 4 : 3
 	const doorW = 1.35
 	const doors = []
 	for (let k = 0; k < nd; k++) doors.push(x0 + (L * (k + 0.5)) / nd)
@@ -128,6 +128,13 @@ export function transitCar(kind, color) {
 	// roof equipment, and a stripe in the line's colour so trains read from above
 	const zr = H - 0.35 + 0.35 + 0.012
 	b.quad([x0 + 0.3, -w * 0.3, zr], [x1 - 0.3, -w * 0.3, zr], [x1 - 0.3, w * 0.3, zr], [x0 + 0.3, w * 0.3, zr], [0, 0, 1], c)
+	if (kind === 'Green') {
+		// articulation bellows and a pantograph
+		b.sidePanel(-0.35, 0.35, zb, H - 0.3, w, hexf('#3d4146'))
+		b.box(-1.6, 1.6, -w * 0.4, w * 0.4, H, H + 0.25, STEEL2)
+		b.box(-0.9, 0.9, -0.05, 0.05, H + 0.25, H + 1.1, hexf('#2c2f33'))
+		b.box(-0.15, 0.15, -w * 0.6, w * 0.6, H + 1.05, H + 1.15, hexf('#2c2f33'))
+	}
 	b.box(-L * 0.2, L * 0.2, -w * 0.42, w * 0.42, H, H + 0.3, STEEL2)
 	b.quad([-L * 0.2 + 0.2, -w * 0.3, H + 0.31], [L * 0.2 - 0.2, -w * 0.3, H + 0.31], [L * 0.2 - 0.2, w * 0.3, H + 0.31], [-L * 0.2 + 0.2, w * 0.3, H + 0.31], [0, 0, 1], c)
 	return { ...b.out(), length: L, width: W, height: H + 0.3, lights: { x: L / 2 + 0.02, y: w * 0.62, z: zb + 0.55 } }
@@ -203,5 +210,6 @@ export const CAR = {
 	Red: { len: 21.0, gap: 0.9 },
 	Orange: { len: 21.3, gap: 0.9 },
 	Blue: { len: 14.8, gap: 0.8 },
+	Green: { len: 22.6, gap: 0.6 },
 	CR: { len: 25.9, gap: 1.1, loco: 21.2 },
 }
