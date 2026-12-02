@@ -2,3 +2,4 @@ node_modules/
 dist/
 .mapbuild/
 __pycache__/
+.claude/worktrees/
