@@ -174,7 +174,7 @@ for (const [sid, poly] of rawShapes) {
 		tunnelLog.set(key, (j - i) * STEP)
 	}
 	// turns a bus can drive: no tighter than 11 m, swinging out before a right turn (see shapeTurns)
-	const turned = shapeTurns(pts.flat())
+	const turned = shapeTurns(pts.flat(), 12, 2.0)
 	pts.length = 0
 	for (let i = 0; i < turned.length; i += 3) pts.push([turned[i], turned[i + 1], turned[i + 2]])
 	// keep detail inside the model (enough to hold the turns' curves), very little beyond its edge
