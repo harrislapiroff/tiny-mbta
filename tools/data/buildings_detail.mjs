@@ -114,7 +114,11 @@ for (const f of all) {
 
 // ---------------------------------------------------------------- write
 for (const f of readdirSync(MAP)) if (/^d_.*\.bin$/.test(f)) unlinkSync(join(MAP, f))
-for (const b of index.blocks) delete b.d
+for (const b of index.blocks) {
+	delete b.d
+	// (bp: a block's own bounds from stage3, kept wherever detail widened them, so a rerun starts from those)
+	if (b.bp) (b.bb = b.bp), delete b.bp
+}
 const regions = new Map()
 for (const [k, items] of blocks) {
 	const [i, j] = k.split('_').map(Number)
@@ -127,6 +131,7 @@ for (const [k, items] of blocks) {
 		f.groupK = firstOf.get(f.group)
 	})
 	const m = meta.get(k)
+	if (items.some((x) => !x.cover)) m.bp = m.bb.slice()
 	// (blocks holding only outlines from their neighbours count too: their region's file must still be loaded)
 	m.d = items.length
 	for (const { f, cover } of items) {

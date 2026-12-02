@@ -215,3 +215,11 @@ test('profile finds a run between two speeds well above rest', () => {
 	const [s, v] = profileAt(p, 6)
 	assert.ok(Math.abs(s - 60) < 0.5 && Math.abs(v - 10) < 1e-9)
 })
+
+test('drive ends no faster than it can get to in the distance', () => {
+	const parts = drive(40, 4, { a: 1.2, vmax: 13.5, cruise: 9, v0: 0, v1: 10 })
+	const run = parts[parts.length - 1]
+	assert.ok(!run.prof.lin)
+	assert.ok(Math.abs(profileAt(run.prof, 0)[1]) < 1e-9)
+	assert.ok(Math.abs(profileAt(run.prof, run.T)[0] - 40) < 0.5)
+})

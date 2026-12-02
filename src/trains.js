@@ -365,8 +365,9 @@ export class Trains {
 		} else if (!same) {
 			// joining the shape: start from where the vehicle is drawn now, if that is on the shape and behind
 			let s = r.s
-			if (rec.fx !== undefined && !prev) {
-				const q = shape.snap(rec.fx, rec.fy, r.s, 600)
+			const drawn = prev && rec.sDisp !== undefined ? prev.at(rec.sDisp) : rec.fx !== undefined && !prev ? [rec.fx, rec.fy] : null
+			if (drawn) {
+				const q = shape.snap(drawn[0], drawn[1], r.s, 600)
 				if (q.d < ON_ROUTE && q.s <= r.s) s = q.s
 			}
 			// (from another shape, somewhere else entirely: it fades across, as any jump does)
@@ -392,7 +393,9 @@ export class Trains {
 		const now = this.now()
 		let D = r.s - rec.sDisp
 		// turned back, started the trip again from the top, or reported far away after a silence: place it afresh
-		const tooFar = FLAGS.has('elastic') ? D / P.vmax > ELASTIC_MAX : D > Math.max(REPLACE_BEHIND, P.vmax * T * 1.5)
+		// (held in a queue: as far as update() allows it, HELD_MAX)
+		const held = rec.heldAt !== undefined && performance.now() - rec.heldAt < 5000
+		const tooFar = FLAGS.has('elastic') ? D / P.vmax > ELASTIC_MAX : D > Math.max(held ? HELD_MAX : REPLACE_BEHIND, P.vmax * T * 1.5)
 		// (up to REPLACE_AHEAD behind is the run-on after a late report, or the position wandering: it stands)
 		if (D < -REPLACE_AHEAD || tooFar) {
 			this.replace(rec, r.s)
@@ -404,8 +407,10 @@ export class Trains {
 		// time if it covered little ground, and never faster than an ordinary top speed. Still moving at the end
 		// (judging by its pace), it carries on that way if the next position is late, then draws up and waits.
 		const u = D / T
-		const v1 = rec.status === 'STOPPED_AT' || u < P.cruise * 0.7 ? 0 : Math.min(P.vmax, u)
-		const parts = drive(D, T, { a: P.a, vmax: P.vmax, cruise: P.cruise, v0: rec.vDisp || 0, v1, standFirst })
+		// (and no faster than it can get to in the distance)
+		const v0 = rec.vDisp || 0
+		const v1 = rec.status === 'STOPPED_AT' || u < P.cruise * 0.7 ? 0 : Math.min(P.vmax, u, Math.sqrt(v0 * v0 + 2 * P.a * D))
+		const parts = drive(D, T, { a: P.a, vmax: P.vmax, cruise: P.cruise, v0, v1, standFirst })
 		if (v1 > 0) {
 			// (2 s on, then a firm stop: no more than about 80 m past the report, well inside REPLACE_AHEAD)
 			const db = (v1 * v1) / (3 * P.a)
@@ -1159,7 +1164,8 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		}
 		for (const f of this.fading) if (!f.rec.off) items.push({ rec: f.rec, cars: f.cars, alpha: f.alpha, live: false })
 		for (const { rec, cars, alpha, live } of items) {
-			const sel = this.selected === rec.id ? 1 : 0
+			// (a fading copy left behind is not the selected one)
+			const sel = live && this.selected === rec.id ? 1 : 0
 			let any = false
 			let gap = 0
 			for (const c of cars) {

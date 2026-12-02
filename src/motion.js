@@ -165,7 +165,9 @@ export function quickest(D, v0, v1, a, vmax) {
 // It never goes faster than vmax: if it can't cover the distance in time, it takes longer (and falls behind).
 // o: { a, vmax, cruise (a brisk pace), v0 (its speed now), v1 (its speed at the end, if still moving), standFirst }
 export function drive(D, T, o) {
-	const { a, vmax, cruise, v0 = 0, v1 = 0, standFirst = false } = o
+	const { a, vmax, cruise, v0 = 0, standFirst = false } = o
+	// (no faster at the end than it can get to in the distance)
+	const v1 = Math.min(o.v1 || 0, Math.sqrt(v0 * v0 + 2 * a * Math.max(D, 0)))
 	// at speed with (almost) nowhere to go (it ran on past the report): brake hard, a little past it, then stand
 	if (D < 1.5 && v0 > 1) D = Math.max(D, (v0 * v0) / (4 * a))
 	else if (D < 1.5) return [{ T, stand: true }]
