@@ -1039,10 +1039,11 @@ function mesh(key, lod) {
 			}
 		})
 	}
-	const onSurface = (x, y, z) => {
-		for (const [, ax, ay, az, bx, by, bz, half] of blk.surfaces.get(Math.floor(x / 40) * 4096 + Math.floor(y / 40)) || []) {
+	// (own: the lamp's own road, left out: on the inside of its bends its kerb is within reach of the next stretch)
+	const onSurface = (x, y, z, own) => {
+		for (const [sl, ax, ay, az, bx, by, bz, half] of blk.surfaces.get(Math.floor(x / 40) * 4096 + Math.floor(y / 40)) || []) {
 			const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
-			if (Math.hypot(x - ax - dx * t, y - ay - dy * t) < half && Math.abs(az + (bz - az) * t - z) < 3) return true
+			if (sl !== own && Math.hypot(x - ax - dx * t, y - ay - dy * t) < half && Math.abs(az + (bz - az) * t - z) < 3) return true
 		}
 		return false
 	}
@@ -1133,7 +1134,7 @@ function mesh(key, lod) {
 					const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
 					const z = a[2] + (b[2] - a[2]) * t
 					// not in a junction, on another road or track, or crowding another lamp
-					const ok = !(J && J.some((j) => Math.abs(j.d - next) < j.sb + 2)) && !onSurface(px, py, z) && !nearLamp(px, py)
+					const ok = !(J && J.some((j) => Math.abs(j.d - next) < j.sb + 2)) && !onSurface(px, py, z, l) && !nearLamp(px, py)
 					if (ok) {
 						addLamp(px, py)
 						// a box centred on (cx, cy), half-length hl along (dx, dy), half-width hw across it

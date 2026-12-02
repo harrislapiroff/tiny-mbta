@@ -364,7 +364,6 @@ export class Trains {
 				if (rec.segs) for (const g of rec.segs) (g.s0 -= track.offset), (g.s1 -= track.offset)
 				rec.sPrev = rec.sDisp
 				rec.overtake = null
-				rec.rig = null
 				rec.shape = track
 			}
 		} else if (!same) {
@@ -829,8 +828,9 @@ export class Trains {
 		}
 		let g = rec.rig
 		if (g) {
-			// moved somewhere new rather than driven there (a jump of more than a car length in a frame): start again
-			if (g.F && Math.hypot(F[0] - g.F[0], F[1] - g.F[1]) > 15) g = null
+			// moved somewhere new rather than driven there (a jump of more than a car length in a frame), or now a
+			// 60 ft bus with a rig made for a 40 ft one (a new trip on another route): start again
+			if ((g.F && Math.hypot(F[0] - g.F[0], F[1] - g.F[1]) > 15) || (artic && !g.R)) g = null
 			else g.M = drag(g.M, F, wb)
 		}
 		if (!g) {

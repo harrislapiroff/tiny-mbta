@@ -55,9 +55,14 @@ out body geom qt;`
 			if (res.ok) {
 				const text = await res.text()
 				// a query that ran out of time or memory still answers 200, with a remark and whatever it had
-				if (text.includes('"elements"') && !text.includes('"remark"')) {
+				// (the response's own remark, not a building's remark=* tag)
+				let j = null
+				try {
+					j = JSON.parse(text)
+				} catch {}
+				if (j && Array.isArray(j.elements) && !j.remark) {
 					writeFileSync(file, text)
-					return JSON.parse(text)
+					return j
 				}
 			}
 			console.warn('overpass:', res.status)
