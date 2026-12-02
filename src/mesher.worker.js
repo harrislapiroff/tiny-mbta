@@ -841,6 +841,45 @@ function mesh(key, lod) {
 		}
 		return false
 	}
+	// street lights: where the road and track surfaces are (a pole can't stand on one), and the lamps placed so far
+	if (lod > 0 && !blk.surfaces) {
+		blk.surfaces = new Map()
+		blk.lines.forEach(({ cls, flags, pts }, l) => {
+			const st = LINE_STYLE[LINE_CLASSES[cls]]
+			if ((st[4] !== 0 && st[4] !== 1) || !st[2] || flags & 4) return
+			const half = st[2] / 2 + 0.6
+			for (let k = 0; k < pts.length / 3 - 1; k++) {
+				const seg = [l, pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2], pts[k * 3 + 3], pts[k * 3 + 4], pts[k * 3 + 5], half]
+				for (let i = Math.floor((Math.min(seg[1], seg[4]) - half) / 40); i <= Math.floor((Math.max(seg[1], seg[4]) + half) / 40); i++)
+					for (let j = Math.floor((Math.min(seg[2], seg[5]) - half) / 40); j <= Math.floor((Math.max(seg[2], seg[5]) + half) / 40); j++) {
+						const c = i * 4096 + j
+						if (!blk.surfaces.has(c)) blk.surfaces.set(c, [])
+						blk.surfaces.get(c).push(seg)
+					}
+			}
+		})
+	}
+	const onSurface = (x, y, z) => {
+		for (const [, ax, ay, az, bx, by, bz, half] of blk.surfaces.get(Math.floor(x / 40) * 4096 + Math.floor(y / 40)) || []) {
+			const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
+			if (Math.hypot(x - ax - dx * t, y - ay - dy * t) < half && Math.abs(az + (bz - az) * t - z) < 3) return true
+		}
+		return false
+	}
+	const LAMP_GAP = 22 // no two lamps closer than this, whichever roads they light
+	const lamps = new Map()
+	const nearLamp = (x, y) => {
+		const ci = Math.floor(x / LAMP_GAP), cj = Math.floor(y / LAMP_GAP)
+		for (let i = ci - 1; i <= ci + 1; i++)
+			for (let j = cj - 1; j <= cj + 1; j++)
+				for (const [lx, ly] of lamps.get(i * 4096 + j) || []) if (Math.hypot(lx - x, ly - y) < LAMP_GAP) return true
+		return false
+	}
+	const addLamp = (x, y) => {
+		const c = Math.floor(x / LAMP_GAP) * 4096 + Math.floor(y / LAMP_GAP)
+		if (!lamps.has(c)) lamps.set(c, [])
+		lamps.get(c).push([x, y])
+	}
 	blk.lines.forEach(({ cls, flags, pts: flat }, l) => {
 		const n = flat.length / 3
 		const pts = []
@@ -892,11 +931,12 @@ function mesh(key, lod) {
 			bridgeParts(mb, pts, half, lod, hexb(st[0] ? st[1] : st[3]), parapet, (x, y, z) => onOtherDeck(l, x, y, z))
 		}
 		if (lod > 0 && st[4] === 0 && st[2] >= 8 && !(flags & 4)) {
-			// street lights: a pole at the kerb, staggered from side to side, with its arm reaching over the road
+			// street lights: a pole at the kerb, staggered from side to side, with its arm reaching over the road.
+			// One side of a divided road has them on the kerb side only: the other half lights the other side.
 			const big = st[2] > 13
-			const gap = big ? 26 : 30
+			const gap = big ? 34 : 40
 			const poleH = big ? 9 : 7.5, arm = big ? 2.2 : 1.6
-			let next = 6 + hash(l * 13 + cls) * gap
+			let next = 8 + hash(l * 13 + cls) * gap
 			let dd = 0
 			let side = hash(l * 7 + 3) < 0.5 ? 1 : -1
 			for (let k = 0; k < n - 1; k++) {
@@ -904,15 +944,18 @@ function mesh(key, lod) {
 				const L = Math.hypot(b[0] - a[0], b[1] - a[1])
 				if (L < 1e-3) continue
 				while (next < dd + L) {
-					// not in the middle of a junction
-					const inJunction = J && J.some((j) => Math.abs(j.d - next) < j.sb + 1.5)
-					if (!inJunction) {
-						const t = (next - dd) / L
-						const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L
-						const nx = uy * side, ny = -ux * side
-						const off = st[0] ? st[2] / 2 + 0.7 : st[2] / 2 + 0.3
-						const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
-						const z = a[2] + (b[2] - a[2]) * t
+					const t = (next - dd) / L
+					const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L
+					// (the median, if any, is on the left when M[k] > 0; side 1 is the right)
+					const s = M && M[k] ? (M[k] > 0 ? 1 : -1) : side
+					const nx = uy * s, ny = -ux * s
+					const off = st[2] / 2 + 0.9
+					const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
+					const z = a[2] + (b[2] - a[2]) * t
+					// not in a junction, on another road or track, or crowding another lamp
+					const ok = !(J && J.some((j) => Math.abs(j.d - next) < j.sb + 2)) && !onSurface(px, py, z) && !nearLamp(px, py)
+					if (ok) {
+						addLamp(px, py)
 						// a box centred on (cx, cy), half-length hl along (dx, dy), half-width hw across it
 						const box = (cx, cy, dx, dy, hl, hw, z0, z1) => {
 							const ex = -dy, ey = dx
@@ -927,7 +970,7 @@ function mesh(key, lod) {
 						glows.push(hx - nx * 0.15, hy - ny * 0.15, z, poleH - 0.3)
 						side = -side
 					}
-					next += inJunction ? 4 : gap
+					next += ok ? gap : 5
 				}
 				dd += L
 			}
