@@ -7,6 +7,7 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 - **Two tracks**: the MBTA publishes one path per line, shared by both directions. Each direction is moved onto its own track using the tracks and tunnels in the map data (`tools/data/tracks.mjs`), so trains pass instead of meeting head-on. On single track they share, as the real ones do.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
+- **Which way**: each label carries a small fan pointing the way the vehicle is going. A followed vehicle's next 400 m of route is painted on the street as a translucent ribbon in its line's colour, with a mark at each stop along it (trains and the trolley only: the bus stops' positions aren't in the data), and its label fades away close in, where the vehicle speaks for itself. If a followed vehicle is put down somewhere else entirely (its reports placed it far from where it was drawn), the view fogs over, moves under the fog and clears on the vehicle in its new place, rather than sweeping across the map.
 - **Turn and tilt the camera**: the turn buttons by the zoom controls, `Q`/`E`, a two-finger twist or a right-drag (or shift-drag) turn the view in 45° steps; the compass shows north and turns it back up. The *2D* button (or `T`) looks straight down for a bird's-eye map, *3D* tilts it back.
 - **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
 
@@ -39,6 +40,7 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 | `?buses=0` | Hides buses (the panel's toggle is remembered between visits). |
 | `?clean` | Hides the panel and zoom buttons, for screenshots. |
 | `?shadows=0` | Turns off building shadows. |
+| `?peek=0` | Turns off the ribbon showing the road ahead of a followed vehicle. |
 
 ### Keys
 
