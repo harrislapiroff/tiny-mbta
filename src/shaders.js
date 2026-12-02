@@ -415,24 +415,60 @@ void main() {
 }`
 
 // ---------------------------------------------------------------- night lights (into the emissive target only)
+// Street lights, drawn twice: uPart 0 the pool of light on the ground below each lamp, 1 the lamp itself.
+// iGlow: x, y and ground height of the spot under the lamp, and the lamp's height above it.
 export const GLOW_VS = COMMON + /* glsl */ `
 in vec4 iGlow;
+uniform int uPart;
+out float vR;
+out float vZ;
 void main() {
-	vec3 pr = vec3(iGlow.xy, iGlow.z + 0.3) + uBlock;
-	gl_Position = projectRel(pr);
-	gl_PointSize = max(2.0, (iGlow.w > 0.5 ? 18.0 : 14.0) * uPpm);
+	float h = iGlow.w;
+	if (uPart == 0) {
+		// the pool: a disc on the ground, as wide as the lamp is high and a bit more
+		vR = h * 1.6;
+		gl_Position = projectRel(vec3(iGlow.xy, iGlow.z) + uBlock);
+		gl_PointSize = max(2.0, 2.0 * vR * uPpm);
+	} else {
+		// the lamp: a bright point with a small halo, nudged towards the camera so its own housing doesn't hide it
+		vR = 1.4;
+		gl_Position = projectRel(vec3(iGlow.xy, iGlow.z + h) + uBlock);
+		gl_Position.z -= 1.2 * uProj.z;
+		gl_PointSize = max(3.0, 2.0 * vR * uPpm);
+	}
+	vZ = gl_Position.z;
 }`
-export const GLOW_FS = /* glsl */ `#version 300 es
-precision highp float;
+export const GLOW_FS = COMMON + /* glsl */ `
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oEmit;
+uniform int uPart;
+in float vR;
+in float vZ;
 void main() {
 	vec2 pc = gl_PointCoord * 2.0 - 1.0;
-	float r = dot(pc, pc);
-	if (r > 1.0) discard;
-	float g = (1.0 - r) * (1.0 - r);
+	pc.y = -pc.y;
 	oColor = vec4(0.0);
-	oEmit = vec4(g * 0.55 + smoothstep(0.03, 0.0, r) * 0.6, 0.0, 0.0, 0.0);
+	if (uPart == 0) {
+		// screen offset (metres) -> offset on the ground: across the view, and away from the viewer
+		vec2 g = vec2(pc.x, pc.y / max(SN, 0.05)) * vR;
+		float q = dot(g, g) / (vR * vR);
+		if (q > 1.0) discard;
+		// a lamp at height h lights the ground at distance d as h^3 / (h^2 + d^2)^1.5, faded out at the edge
+		float h = vR / 1.6;
+		float k = h * h / (h * h + dot(g, g));
+		float e = k * sqrt(k) * (1.0 - q) * (1.0 - q);
+		oEmit = vec4(e * 0.7, 0.0, 0.0, 0.0);
+		// the depth of the ground at this point, so buildings in front hide the light
+		gl_FragDepth = (vZ + (g.y * CS - 0.15) * uProj.z) * 0.5 + 0.5;
+	} else {
+		float r = length(pc);
+		if (r > 1.0) discard;
+		float px = 1.0 / max(vR * uPpm, 1.0);
+		float core = 1.0 - smoothstep(0.2, 0.2 + 2.0 * px, r);
+		float halo = (1.0 - r) * (1.0 - r);
+		oEmit = vec4(core + halo * 0.45, 0.0, 0.0, 0.0);
+		gl_FragDepth = vZ * 0.5 + 0.5;
+	}
 }`
 
 // ---------------------------------------------------------------- composite cached tiles onto the screen

@@ -8,7 +8,7 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it centred. Tap a line's chip in the panel to jump to one of its trains.
 - **Turn and tilt the camera**: the turn buttons by the zoom controls, `Q`/`E`, a two-finger twist or a right-drag (or shift-drag) turn the view in 45° steps; the compass shows north and turns it back up. The *2D* button (or `T`) looks straight down for a bird's-eye map, *3D* tilts it back.
-- **Day and night** follow the real sun over Boston: lit windows, street lights and headlights after dark. Try `?sky=day`, `?sky=dusk` or `?sky=night`.
+- **Day and night** follow the real sun over Boston: lit windows, headlights and street lights after dark (poles along the main streets, each lighting a pool of road below it). Try `?sky=day`, `?sky=dusk` or `?sky=night`.
 
 ## Running it
 
