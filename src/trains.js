@@ -2,7 +2,7 @@
 import { program, buffer } from './gl.js'
 import { SUN, project, hex, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
 import { plane, depth, IDENTITY } from './camera.js'
-import { Shape, undelta, profile, profileAt, drive, joinShapes, bearingToHeading, turnToward } from './motion.js'
+import { Shape, undelta, profile, profileAt, drive, braking, joinShapes, bearingToHeading, turnToward } from './motion.js'
 import { transitCar, coach, cabCar, locomotive, bus, pcc, trolleyPole, POLE, section, CAR } from './models.js'
 import { DEPTH_MIN, DEPTH_MAX } from './map.js'
 
@@ -329,7 +329,13 @@ export class Trains {
 		const same = !!shape && !!prev && (prev === shape || prev.base === shape)
 		let track = same ? prev : shape
 		let r = track && track.snap(rec.x, rec.y, same ? rec.sDisp : undefined, 1500)
-		if (r && r.d > ON_ROUTE && same) r = track.snap(rec.x, rec.y)
+		if (r && r.d > ON_ROUTE && same) {
+			// (on a path joined at a terminal: on its new trip, not back on the one it finished)
+			if (track.base) {
+				const q = track.base.snap(rec.x, rec.y)
+				r = { s: q.s + track.baseAt, d: q.d }
+			} else r = track.snap(rec.x, rec.y)
+		}
 		// starting its next trip at the end of the line: drive round onto it instead of being placed afresh
 		if (shape && !same && prev && rec.sDisp !== undefined) {
 			const j = this.turnRound(prev, rec.sDisp, shape, rec.x, rec.y)
@@ -401,8 +407,10 @@ export class Trains {
 		const v1 = rec.status === 'STOPPED_AT' || u < P.cruise * 0.7 ? 0 : Math.min(P.vmax, u)
 		const parts = drive(D, T, { a: P.a, vmax: P.vmax, cruise: P.cruise, v0: rec.vDisp || 0, v1, standFirst })
 		if (v1 > 0) {
-			const db = (v1 * v1) / (2 * P.a)
-			parts.push({ T: 3, D: v1 * 3, prof: profile(v1 * 3, 3, v1, P.a, P.vmax, v1) }, { T: v1 / P.a, D: db, prof: profile(db, v1 / P.a, v1, P.a, P.vmax, 0) })
+			// (2 s on, then a firm stop: no more than about 80 m past the report, well inside REPLACE_AHEAD)
+			const db = (v1 * v1) / (3 * P.a)
+			const brake = braking(db, v1, 0)
+			parts.push({ T: 2, D: v1 * 2, prof: profile(v1 * 2, 2, v1, P.a, P.vmax, v1) }, { T: brake.T, D: db, prof: brake })
 		}
 		const segs = []
 		let t = now, s0 = rec.sDisp

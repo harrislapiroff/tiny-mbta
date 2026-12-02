@@ -106,8 +106,11 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 		if (t1 + t3 > T) return -1
 		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + ((vc + v1) / 2) * t3
 	}
-	let lo = 0, hi = Math.max(vmax * 1.6, v0, v1)
-	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, v1, vc: D / T, a, lin: true }
+	// (only cruise speeds it can reach from v0 and come back from to v1 within T: within aT/2 of their middle)
+	let lo = Math.max(0, (v0 + v1 - a * T) / 2), hi = Math.min(Math.max(vmax * 1.6, v0, v1), (v0 + v1 + a * T) / 2)
+	if (Math.abs(v0 - v1) > a * T || lo > hi) return { D, T, v0, v1, vc: D / T, a, lin: true }
+	// (the quickest run sits right at the top of that range: allow for rounding)
+	if (dist(hi) < D - Math.max(0.5, D * 0.001) && dist(hi) >= 0) return { D, T, v0, v1, vc: D / T, a, lin: true }
 	for (let k = 0; k < 40; k++) {
 		const m = (lo + hi) / 2
 		const d = dist(m)
