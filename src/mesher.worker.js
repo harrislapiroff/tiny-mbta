@@ -319,6 +319,9 @@ function detailPlan(blk) {
 	const covered = (x, y) =>
 		(grid.get(cellKey(Math.floor(x / G), Math.floor(y / G))) || []).some((k) => {
 			if (D[k].mh > 1) return false
+			// (an outline from a neighbouring block with no height of its own takes its height from the plain
+			// building in its own block: this block's plain building, which it can't see, stays)
+			if (D[k].cover && !(D[k].h > 0)) return false
 			const b = boxes[k]
 			return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, D[k].rings)
 		})

@@ -129,7 +129,12 @@ export class Trains {
 	/** Where a vehicle is drawn: [x, y, z] in map metres. */
 	position(rec) {
 		if (rec.free) return rec.fx === undefined ? null : [rec.fx, rec.fy, 0]
-		return rec.shape && rec.sDisp !== undefined ? rec.shape.at(rec.sDisp) : null
+		if (!rec.shape || rec.sDisp === undefined) return null
+		const p = rec.shape.at(rec.sDisp)
+		// (a lane over, while overtaking)
+		const lat = this.lateral(rec, rec.sDisp)
+		if (lat) (p[0] -= Math.sin(p[3]) * lat), (p[1] += Math.cos(p[3]) * lat)
+		return p
 	}
 	/** Show or hide buses. Hidden buses aren't requested from the feed either. */
 	setBuses(on) {
