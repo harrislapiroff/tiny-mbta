@@ -1013,7 +1013,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			gl.vertexAttribPointer(a.iMisc, 4, gl.FLOAT, false, 32, 16)
 			gl.vertexAttribDivisor(a.iMisc, 1)
 			gl.bindVertexArray(null)
-			this.meshes[key] = { vao, ib, n: m.i.length, model: m, line: hex(this.colors[line] || this.colors.CR), data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
+			this.meshes[key] = { vao, ib, n: m.i.length, model: m, line: hex(this.colors[line] || this.colors.CR), data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0, hdata: new Float32Array(8 * 8), hcount: 0 }
 		}
 		this.colors = ROUTE_COLORS
 		add('Red', transitCar('Red', this.colors.Red))
@@ -1073,7 +1073,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		const minPx = 9 // a car is at least this many CSS px long
 		const exag = Math.max(1, Math.min(9, minPx / (21 * view.scale)))
 		this.exag = exag
-		for (const m of Object.values(this.meshes)) m.count = m.gcount = 0
+		for (const m of Object.values(this.meshes)) m.count = m.gcount = m.hcount = 0
 		let ns = 0, ng = 0
 		const screen = []
 		const ghosts = []
@@ -1123,6 +1123,11 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				if (z > -7) {
 					m.data = push(m.data, m.count, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha, sel, 0])
 					m.count++
+				}
+				// the selected vehicle shows faintly through whatever hides it (drawn only where something is in front)
+				if (sel && live && !ghost) {
+					m.hdata = push(m.hdata, m.hcount, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha * 0.45, sel, 1])
+					m.hcount++
 				}
 				if (ghost) {
 					m.gdata = push(m.gdata, m.gcount, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha * Math.min(1, (-c.z - 1.5) / 3), sel, 1])
@@ -1213,6 +1218,12 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		gl.enable(gl.BLEND)
 		gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 		drawSet('data', 'count')
+		// the selected vehicle where buildings or trees hide it: only where the depth already there is nearer
+		gl.depthFunc(gl.GREATER)
+		gl.depthMask(false)
+		drawSet('hdata', 'hcount')
+		gl.depthFunc(gl.LEQUAL)
+		gl.depthMask(true)
 		// x-ray for trains in tunnels
 		gl.disable(gl.CULL_FACE)
 		gl.disable(gl.DEPTH_TEST)
