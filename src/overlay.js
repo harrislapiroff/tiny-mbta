@@ -213,12 +213,15 @@ export class Overlay {
 			const x = t.sx, y = t.sy - 14 - Math.min(30, 4 * sc * 3)
 			const w = ctx.measureText(text).width + 18
 			if (x < -50 || x > view.W + 50 || y < -20 || y > view.H + 20) continue
-			if (!sel && !fits(x - w / 2, y - 9, x + w / 2, y + 9)) continue
+			const dir = this.heading(view, t.rec)
+			// (room for the fan too, which reaches up to 6 px beyond the pill on the side it points to)
+			const F = 6
+			const fx0 = dir && dir[0] < -0.3 ? F : 0, fx1 = dir && dir[0] > 0.3 ? F : 0, fy0 = dir && dir[1] < -0.3 ? F : 0, fy1 = dir && dir[1] > 0.3 ? F : 0
+			if (!sel && !fits(x - w / 2 - fx0, y - 9 - fy0, x + w / 2 + fx1, y + 9 + fy1)) continue
 			const fade = t.rec.id === this.followed ? this.badgeA : 1
 			if (fade < 0.02) continue
 			const color = this.trains.colors[t.rec.model || t.rec.kind]
 			ctx.globalAlpha = (t.ghost && !sel ? 0.7 : 1) * fade
-			const dir = this.heading(view, t.rec)
 			if (dir) fan(ctx, x, y, w, dir, color)
 			ctx.fillStyle = 'rgba(255,255,255,0.94)'
 			ctx.shadowColor = 'rgba(20,30,40,0.18)'
