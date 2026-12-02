@@ -28,7 +28,7 @@ const SLf = CAR.SL.len / 2 - CAR.SL.joint, SLr = CAR.SL.len / 2 + CAR.SL.joint
 T.meshes = { SLf: { model: { length: SLf } }, SLr: { model: { length: SLr } } }
 const W = 2.55
 const places = new Map() // "route x,y" -> { route, x, y, model, worst }
-let checked = 0, hits = 0
+let checked = 0, hits = 0, corners = 0
 for (const s of Object.values(b.shapes)) {
 	const sh = new Shape('x', { route: s.route, p: undelta(s.d) })
 	for (const model of ['Bus', 'SL']) {
@@ -56,6 +56,7 @@ for (const s of Object.values(b.shapes)) {
 				for (const along of f)
 					for (const side of [W / 2, -W / 2]) {
 						const x = c.x + ux * along - uy * side, y = c.y + uy * along + ux * side
+						corners++
 						if (onRoad(x, y)) continue
 						const key = `${s.route} ${Math.round(x / 25) * 25},${Math.round(y / 25) * 25}`
 						const e = places.get(key) || { route: s.route, x: Math.round(x), y: Math.round(y), model, n: 0 }
@@ -69,5 +70,5 @@ for (const s of Object.values(b.shapes)) {
 }
 // the same place is usually found by several patterns of a route: count each place once per route
 const list = [...places.values()].filter((e) => e.n >= 3).sort((p, q) => q.n - p.n)
-console.log(`${checked} positions in street corners checked, ${hits} body corners off the road (${((100 * hits) / checked / 4).toFixed(1)}%); ${list.length} places where a body leaves the road (a corner off it for 3+ checks)`)
+console.log(`${checked} positions in street corners checked, ${hits} body corners off the road (${((100 * hits) / corners).toFixed(1)}% of ${corners} corner checks); ${list.length} places where a body leaves the road (a corner off it for 3+ checks)`)
 for (const e of process.argv.includes('--all') ? list : list.slice(0, 40)) console.log(`  route ${e.route.padEnd(5)} at ${e.x}, ${e.y}  (${e.model}, ${e.n} corner checks)`)

@@ -144,7 +144,9 @@ for (const [k, items] of blocks) {
 			const model = f.shape !== 5 ? roofModel(outer, f.shape, f.dir, f.across) : null
 			roof = f.roofH || roofHeight(f.shape, model, f.h + (f.h - f.mh), f.mh, outer, f.isPart)
 		}
-		m.bb[4] = Math.max(m.bb[4], Math.ceil(f.h + roof))
+		// (no height of its own: the mesher gives it the plain building's under it, already counted, or 10 m)
+		const h = f.h > 0 ? f.h : f.mh + 10
+		m.bb[4] = Math.max(m.bb[4], Math.ceil(h + roof))
 	}
 	const r = m.r
 	if (!regions.has(r)) regions.set(r, [])

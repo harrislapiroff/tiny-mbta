@@ -63,7 +63,7 @@ Arrow keys pan, `+` and `−` zoom, `Q` and `E` turn, `N` turns north up, `T` sw
 
 ### Checking bus turns
 
-`node tools/data/check_buses.mjs` drives a 40 ft and a 60 ft bus along every bus route, steered as the page steers them, and lists the street corners where a body leaves the roadway (with the current shapes, 1.2% of body-corner checks in street corners, mostly at junctions whose kerbs the map's centre lines don't capture). It changes nothing.
+`node tools/data/check_buses.mjs` drives a 40 ft and a 60 ft bus along every bus route, steered as the page steers them, and lists the street corners where a body leaves the roadway (with the current shapes, 0.8% of body-corner checks in street corners, mostly at junctions whose kerbs the map's centre lines don't capture). It changes nothing.
 
 ### Rebuilding the map data
 

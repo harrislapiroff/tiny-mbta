@@ -30,6 +30,8 @@ export const PARAMS = {
 // A vehicle drawn further than this behind (or ahead of) where its positions put it is placed afresh, fading out
 // where it was while it fades in where it is, over FADE seconds.
 const REPLACE_BEHIND = 240, REPLACE_AHEAD = 120, FADE = 1.4
+// how far a vehicle held in a queue may fall behind its positions before it is placed afresh anyway
+const HELD_MAX = 600
 // ?flags=elastic: a vehicle that falls behind its positions (after a silence in the feed, say) drives the stretch it
 // missed instead of being placed afresh, as long as that leaves it no more than ELASTIC_MAX seconds behind.
 const FLAGS = new Set(typeof location === 'undefined' ? [] : (new URLSearchParams(location.search).get('flags') || '').split(',').filter(Boolean))
@@ -357,7 +359,7 @@ export class Trains {
 		} else if (!same) {
 			// joining the shape: start from where the vehicle is drawn now, if that is on the shape and behind
 			let s = r.s
-			if (rec.fx !== undefined) {
+			if (rec.fx !== undefined && !prev) {
 				const q = shape.snap(rec.fx, rec.fy, r.s, 600)
 				if (q.d < ON_ROUTE && q.s <= r.s) s = q.s
 			}
@@ -464,7 +466,9 @@ export class Trains {
 		if (prev.len - s > 400) return null
 		const j = joinShapes(prev, Math.max(0, s - 30), next)
 		if (!j) return null
-		const r = j.snap(x, y)
+		// (near where it is on its finishing trip first: the next trip may pass close by, the other way)
+		let r = j.snap(x, y, s - j.offset, 600)
+		if (r.d > ON_ROUTE) r = j.snap(x, y)
 		return r.d < ON_ROUTE ? [j, r] : null
 	}
 	// The shape a vehicle's trip follows, or failing that the nearest shape of its route and direction.
@@ -638,7 +642,8 @@ export class Trains {
 			}
 			const behind = FLAGS.has('elastic') ? PARAMS[rec.kind].vmax * ELASTIC_MAX : REPLACE_BEHIND
 			// (one held in a queue stays behind the vehicle in front, however far its positions run ahead)
-			if (rec.solo ? (target - prev > behind && !rec.held) || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
+			// (but not for ever: past HELD_MAX it is placed afresh after all)
+			if (rec.solo ? (target - prev > behind && (!rec.held || target - prev > HELD_MAX)) || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
 				this.replace(rec, target)
 				rec.vDisp = v
 				continue
@@ -774,11 +779,9 @@ export class Trains {
 		}
 		let g = rec.rig
 		if (g) {
-			g.M = drag(g.M, F, wb)
-			// gone wrong (it was placed somewhere new): start again
-			let dh = Math.atan2(F[1] - g.M[1], F[0] - g.M[0]) - F[3]
-			dh = Math.atan2(Math.sin(dh), Math.cos(dh))
-			if (Math.abs(dh) > 1.4) g = null
+			// moved somewhere new rather than driven there (a jump of more than a car length in a frame): start again
+			if (g.F && Math.hypot(F[0] - g.F[0], F[1] - g.F[1]) > 15) g = null
+			else g.M = drag(g.M, F, wb)
 		}
 		if (!g) {
 			const M = sh.at(sF - wb)
@@ -788,6 +791,7 @@ export class Trains {
 				g.R = [R[0], R[1]]
 			}
 		}
+		g.F = [F[0], F[1]]
 		g.h1 = Math.atan2(F[1] - g.M[1], F[0] - g.M[0])
 		const ux = Math.cos(g.h1), uy = Math.sin(g.h1)
 		if (!artic) {
