@@ -379,7 +379,7 @@ export class Overlay {
 		ctx.globalAlpha = this.peekA * 0.55
 		ctx.drawImage(L, 0, 0)
 		ctx.restore()
-		// stops along the stretch (rail only: bus stops aren't in transit.json)
+		// stops along the stretch (a bus's are learned with its predictions: see Trains.pollSelected)
 		const marks = []
 		const seen = new Set()
 		for (const id of [r.stopId, ...(r.preds || []).map((p) => p.stop)]) {

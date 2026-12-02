@@ -58,6 +58,7 @@ export class Trains {
 		this.selected = null
 		this.listeners = new Set()
 		this.stopNames = new Map() // names of stops outside transit.json (bus stops), learned from predictions
+		this.busStops = new Map() // and where they are: id -> { x, y, n }
 		this.showBuses = true
 		this.fading = [] // vehicles fading out where they were, after being placed afresh: { cars, alpha, rec }
 	}
@@ -234,8 +235,16 @@ export class Trains {
 		this.lastSelectedPoll = Date.now()
 		const tripId = rec.tripId
 		try {
-			const j = await this.get(`/predictions?filter[trip]=${encodeURIComponent(tripId)}&include=stop&fields[stop]=name&${PREDICTION_FIELDS}`)
-			for (const s of j.included || []) if (s.type === 'stop') this.stopNames.set(s.id, s.attributes.name)
+			const j = await this.get(`/predictions?filter[trip]=${encodeURIComponent(tripId)}&include=stop&fields[stop]=name,latitude,longitude&${PREDICTION_FIELDS}`)
+			for (const s of j.included || []) {
+				if (s.type !== 'stop') continue
+				this.stopNames.set(s.id, s.attributes.name)
+				// where it is, so it can be marked on the road ahead (bus stops aren't in transit.json)
+				if (s.attributes.latitude != null) {
+					const [x, y] = project(s.attributes.longitude, s.attributes.latitude)
+					this.busStops.set(s.id, { x, y, n: s.attributes.name })
+				}
+			}
 			if (rec.tripId !== tripId) return
 			rec.preds = (j.data || []).filter((p) => !skipped(p)).map(toPrediction).sort((a, b) => a.seq - b.seq)
 			this.emit()
@@ -504,7 +513,7 @@ export class Trains {
 		const key = stopId
 		let s = shape.stopS.get(key)
 		if (s === undefined) {
-			const st = this.stops[stopId]
+			const st = this.stops[stopId] || this.busStops.get(stopId)
 			if (!st) return undefined
 			const r = shape.snap(st.x, st.y)
 			s = r.d < 250 ? r.s : null
@@ -512,7 +521,7 @@ export class Trains {
 		}
 		if (s === null) return undefined
 		if (hint !== undefined && s < hint - 400) {
-			const st = this.stops[stopId]
+			const st = this.stops[stopId] || this.busStops.get(stopId)
 			const r = shape.snap(st.x, st.y, hint + 1500, 1600)
 			if (r.d < 250) return r.s
 		}
