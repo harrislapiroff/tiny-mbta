@@ -7,12 +7,16 @@ const BRIDGE = 1, ONEWAY = 8 // line flags (stage2.py): one-way lines run the wa
 
 const hexb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
 const pal = (list) => list.map(hexb)
-const BRICK = pal(['#ad5f47', '#9a5442', '#b8705a', '#a2644f', '#8f4f3f'])
-const CLAP = pal(['#ece5d3', '#d5dde1', '#e5d5b9', '#cbd6c4', '#f1ebdd', '#dcd2c6', '#c9d2d9', '#e8ddcf'])
-const STONE = pal(['#ddd5c6', '#d1cabc', '#e6e0d4', '#c8c3ba', '#ebe6dc'])
+const BRICK = pal(['#ad5f47', '#9a5442', '#b8705a', '#a2644f', '#8f4f3f', '#b4654b', '#a35a48'])
+// Back Bay and South End brownstone
+const BROWN = pal(['#8c604b', '#7f5746', '#966a52', '#a07560'])
+// painted wooden houses: triple-deckers and their neighbours
+const CLAP = pal(['#ece5d3', '#c9d4da', '#e8d6aa', '#c5d1b8', '#f1ebdd', '#dcc3b0', '#b9c6d3', '#e8ddcf', '#d8cfa9', '#cfd8d0'])
+// limestone, render and concrete, warm rather than grey
+const STONE = pal(['#e2d6c0', '#d6c8ad', '#ebdfcb', '#cdbfa6', '#e6d3bd', '#d9cdb8', '#c7bba7', '#efe7d8'])
 const GLASS = pal(['#9db3c4', '#a9bccb', '#8ea5b8', '#b4c2cc', '#90a8b5'])
 const WARE = pal(['#d9d5cc', '#cdc7bb', '#d3cfc6', '#c5c3be'])
-const ROOF_FLAT = pal(['#e8e5de', '#dedbd4', '#d4d2cd', '#cbcdcd', '#e2ddd2', '#c7c9cb'])
+const ROOF_FLAT = pal(['#d5d1c8', '#cbc8c1', '#c1bfba', '#d8d0c2', '#bab9b5', '#cdc5b6', '#b1b0ad'])
 const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '#77706a', '#8a8e93'])
 const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9'), POLE = hexb('#4a4f56')
 const PLATFORM = hexb('#d7d3cb')
@@ -151,6 +155,14 @@ function hash(n) {
 	return (n >>> 0) / 4294967295
 }
 
+// Row houses: a block of three to six storeys, long and no deeper than a house and its yard.
+function row(outer, rings, area, h) {
+	if (h < 8 || h > 24 || area < 500 || rings.length > 1) return false
+	const r = minRect(outer)
+	if (!r) return false
+	const la = r.a1 - r.a0, lb = r.b1 - r.b0
+	return Math.min(la, lb) < 32 && Math.max(la, lb) > 2.2 * Math.min(la, lb) && area / r.area > 0.6
+}
 function building(mb, rings, h, mh, synth, r, lod, seed) {
 	const outer = rings[0]
 	const area = Math.abs(signedArea(outer))
@@ -161,8 +173,13 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 		const glass = hash(seed + 3) < 0.65
 		wall = glass ? pick(GLASS, 2) : pick(STONE, 2)
 		wallMat = glass ? 2 : 1
+	} else if (row(outer, rings, area, h)) {
+		// a terrace of row houses mapped as one block (Back Bay, the South End, Beacon Hill): brick or brownstone,
+		// each house its own shade (the shader varies it every few metres along the wall)
+		wall = hash(seed + 6) < 0.45 ? pick(BROWN, 2) : pick(BRICK, 2)
+		wallMat = 5
 	} else if (area > 2500 && h < 22) wall = pick(WARE, 2)
-	else if (h > 7 && h < 26 && hash(seed + 5) < (synth ? 0.32 : 0.45)) wall = pick(BRICK, 2)
+	else if (h > 7 && h < 26 && hash(seed + 5) < (synth ? 0.4 : 0.55)) wall = area < 600 && hash(seed + 6) < 0.4 ? pick(BROWN, 2) : pick(BRICK, 2)
 	else if (synth && area < 320) wall = pick(CLAP, 2)
 	else wall = pick(STONE, 2)
 	const a = Math.floor(r * 255)
@@ -265,6 +282,8 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 		if (cr >= 0) mb.tri(base + p, base + q, base + s)
 		else mb.tri(base + p, base + s, base + q)
 	}
+	// a parapet round the roof, capped with a lighter cornice: the roof's edge reads from any angle
+	if (lod > 0 && h > 5 && area > 40) parapet(mb, rings, h, h > 30 ? 1.0 : 0.7, wallMat === 2 ? hexb('#c9ccd0') : mix(wall, CORNICE, 0.5), roof, a)
 	// rooftop plant on big flat roofs
 	if (lod > 0 && area > 350 && h > 6) {
 		const n = Math.min(5, 1 + Math.floor(area / 900))
@@ -278,6 +297,43 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 			const t = 1 + hash(seed + 400 + k) * 2.2
 			mb.prism(sq, h, h + t, 6, hexb(hash(seed + 500 + k) < 0.5 ? '#c4c6c8' : '#b5b8bb'), a)
 			placed++
+		}
+	}
+}
+const CORNICE = hexb('#efe8dc')
+const mix = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t))
+// A low wall round the edge of a flat roof at height h: outside face, top and inside face, `lip` metres high.
+function parapet(mb, rings, h, lip, col, roof, a) {
+	const inner = mix(roof, [0, 0, 0], 0.12)
+	const d = 0.35
+	for (const ring of rings) {
+		const n = ring.length
+		if (n < 3) continue
+		// the outward normal of each edge, and each corner moved d inwards (mitred, within limits)
+		const N = []
+		for (let k = 0; k < n; k++) {
+			const [x0, y0] = ring[k], [x1, y1] = ring[(k + 1) % n]
+			const L = Math.hypot(x1 - x0, y1 - y0) || 1
+			N.push([(y1 - y0) / L, -(x1 - x0) / L, L])
+		}
+		const I = ring.map(([x, y], k) => {
+			const a1 = N[(k + n - 1) % n], a2 = N[k]
+			const mx = a1[0] + a2[0], my = a1[1] + a2[1], dot = 1 + a1[0] * a2[0] + a1[1] * a2[1]
+			const f = dot > 0.25 ? d / dot : d / 0.25
+			return [x - mx * f, y - my * f]
+		})
+		mb.grow(n * 12, n * 18)
+		const z1 = h + lip
+		for (let k = 0; k < n; k++) {
+			const [nx, ny, L] = N[k]
+			if (L < 0.05) continue
+			const [x0, y0] = ring[k], [x1, y1] = ring[(k + 1) % n], [i0x, i0y] = I[k], [i1x, i1y] = I[(k + 1) % n]
+			// outside: carries on up from the wall
+			mb.quad(mb.v(x0, y0, h, nx, ny, 0, 0, col, a, 0, h), mb.v(x1, y1, h, nx, ny, 0, 0, col, a, L, h), mb.v(x1, y1, z1, nx, ny, 0, 0, col, a, L, z1), mb.v(x0, y0, z1, nx, ny, 0, 0, col, a, 0, z1))
+			// top
+			mb.quad(mb.v(x0, y0, z1, 0, 0, 1, 0, col, a, x0, y0), mb.v(x1, y1, z1, 0, 0, 1, 0, col, a, x1, y1), mb.v(i1x, i1y, z1, 0, 0, 1, 0, col, a, i1x, i1y), mb.v(i0x, i0y, z1, 0, 0, 1, 0, col, a, i0x, i0y))
+			// inside, facing the roof
+			mb.quad(mb.v(i1x, i1y, h, -nx, -ny, 0, 0, inner, a, 0, h), mb.v(i0x, i0y, h, -nx, -ny, 0, 0, inner, a, L, h), mb.v(i0x, i0y, z1, -nx, -ny, 0, 0, inner, a, L, z1), mb.v(i1x, i1y, z1, -nx, -ny, 0, 0, inner, a, 0, z1))
 		}
 	}
 }

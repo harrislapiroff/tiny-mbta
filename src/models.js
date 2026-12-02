@@ -264,13 +264,41 @@ export function pcc() {
 	return { ...b.out(), length: L, width: W, height: H, lights: { x: L / 2 + 0.02, y: 0, z: zb + 0.75 } }
 }
 
+// One section of an articulated vehicle: the part of a model in front of (side 1) or behind (side -1) a joint
+// across it at x = xj, re-centred on the joint. Every face is a four-vertex quad (see B), so a face wholly on the
+// other side is dropped and one that spans the joint is cut short at it.
+export function section(m, xj, side) {
+	const v = [], i = []
+	const nq = m.v.length / 40
+	for (let q = 0; q < nq; q++) {
+		let other = true
+		for (let k = 0; k < 4; k++) if ((m.v[(q * 4 + k) * 10] - xj) * side > 1e-4) other = false
+		if (other) continue
+		const base = v.length / 10
+		for (let k = 0; k < 4; k++) {
+			const o = (q * 4 + k) * 10
+			const row = Array.from(m.v.subarray(o, o + 10))
+			row[0] = side > 0 ? Math.max(row[0], xj) - xj : Math.min(row[0], xj) - xj
+			v.push(...row)
+		}
+		for (let k = 0; k < 6; k++) i.push(m.i[q * 6 + k] - q * 4 + base)
+	}
+	const L = side > 0 ? m.length / 2 - xj : xj + m.length / 2
+	const lights = side > 0 && m.lights ? { ...m.lights, x: m.lights.x - xj } : null
+	return { v: new Float32Array(v), i: new Uint16Array(i), length: L, width: m.width, height: m.height, lights }
+}
+
 export const CAR = {
 	Red: { len: 21.0, gap: 0.9 },
 	Orange: { len: 21.3, gap: 0.9 },
 	Blue: { len: 14.8, gap: 0.8 },
-	Green: { len: 22.6, gap: 0.6 },
+	// two sections, each carried on an end truck and the shared truck under the joint in the middle
+	Green: { len: 22.6, gap: 0.6, artic: true },
 	CR: { len: 25.9, gap: 1.1, loco: 21.2 },
-	Bus: { len: 12.2 },
-	SL: { len: 18.3 },
+	// a 40 ft bus: axles 2.6 m behind the nose and 3.2 m ahead of the tail (from the middle, forward +)
+	Bus: { len: 12.2, front: 3.5, rear: -2.9 },
+	// a 60 ft bus: the front section steers on its front axle and is carried on its middle axle; the trailer hangs
+	// from the joint just behind that, on its own rear axle (positions in metres from the joint, forward +)
+	SL: { len: 18.3, joint: -2.11, front: 8.66, middle: 0.65, rear: -4.44 },
 	Mattapan: { len: 14.2 },
 }

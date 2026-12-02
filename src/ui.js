@@ -77,10 +77,15 @@ export class UI {
 				const r = T.vehicles.get(T.selected)
 				const p = r && T.position(r)
 				if (!p) return null
-				const [x, y, z] = p
+				let [x, y, z] = p
+				const v = this.view
+				// look ahead: hold the vehicle back from the middle, so more of the road ahead is in view (the point is
+				// taken along its route, so the view turns only as the vehicle gets round a corner)
+				const L = Math.min(150, (0.18 * Math.min(v.W, v.H)) / v.scale)
+				if (r.shape && r.sDisp !== undefined) [x, y] = r.shape.at(Math.min(r.shape.len, r.sDisp + L))
+				else if (r.free && r.fh !== undefined) (x += Math.cos(r.fh) * L), (y += Math.sin(r.fh) * L)
 				// keep the train in the part of the screen the panel doesn't cover
 				const box = this.hud.getBoundingClientRect()
-				const v = this.view
 				let du = 0, dv = 0
 				if (!this.hud.classList.contains('collapsed')) {
 					if (box.top > v.H * 0.3) dv = (v.H - box.top) / 2

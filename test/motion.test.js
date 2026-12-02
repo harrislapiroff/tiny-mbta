@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Shape, undelta, profile, profileAt, bearingToHeading, turnToward } from '../src/motion.js'
+import { Shape, undelta, profile, profileAt, quickest, drive, bearingToHeading, turnToward } from '../src/motion.js'
 
 // an L-shaped track: 100 m east, then 100 m north, climbing 10 m on the second leg
 const L = () => new Shape('L', { route: 'Red', dir: 0, p: [0, 0, 0, 100, 0, 0, 100, 100, 10] })
@@ -104,4 +104,43 @@ test('Shape takes per-vertex offsets in decimetres', () => {
 	const s = new Shape('o', { p: [0, 0, 0, 100, 0, 0, 200, 0, 0], o: [0, 20, -35] })
 	assert.deepEqual(Array.from(s.Y), [0, -2, 3.5])
 	assert.deepEqual(Array.from(s.X), [0, 100, 200])
+})
+
+test('profile can end at speed', () => {
+	const p = profile(300, 25, 10, 1, 17, 12)
+	assert.ok(!p.lin)
+	const [d, v] = profileAt(p, 25)
+	assert.equal(d, 300)
+	assert.equal(v, 12)
+	assert.ok(Math.abs(profileAt(p, 24.999)[1] - 12) < 0.01)
+	assert.ok(Math.abs(profileAt(p, 24.999)[0] - 300) < 0.02)
+})
+
+test('quickest is the time of a full-acceleration run', () => {
+	// 0 -> 10 m/s at 1 m/s² takes 10 s and 50 m; braking the same: 100 m in 20 s with no cruise
+	assert.ok(Math.abs(quickest(100, 0, 0, 1, 20) - 20) < 1e-9)
+	// with a cruise: 300 m, top speed 10: 10 s up, 10 s down, 200 m at 10 m/s
+	assert.ok(Math.abs(quickest(300, 0, 0, 1, 10) - 40) < 1e-9)
+})
+
+test('drive never creeps: a short distance is driven briskly and the rest of the time is stood', () => {
+	const o = { a: 1.2, vmax: 13.5, cruise: 9 }
+	const parts = drive(40, 20, o)
+	assert.equal(parts.length, 2)
+	assert.ok(parts[0].prof && parts[1].stand)
+	assert.ok(Math.abs(parts[0].T + parts[1].T - 20) < 1e-9)
+	assert.ok(parts[0].prof.vc > 5, 'drives at a real pace')
+	// it stood at a stop when the time began: stand first, then pull away
+	const first = drive(40, 20, { ...o, standFirst: true })
+	assert.ok(first[0].stand && first[1].prof)
+	// barely moved: just stands
+	assert.ok(drive(1, 10, o)[0].stand)
+})
+
+test('drive never exceeds the top speed, taking longer instead', () => {
+	const o = { a: 1.2, vmax: 13.5, cruise: 9 }
+	const [p] = drive(500, 10, o)
+	assert.ok(p.T > 10)
+	for (let t = 0; t <= p.T; t += 0.25) assert.ok(profileAt(p.prof, t)[1] <= 13.5 + 1e-6)
+	assert.ok(Math.abs(profileAt(p.prof, p.T)[0] - 500) < 1e-6)
 })

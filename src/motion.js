@@ -96,17 +96,18 @@ export class Shape {
 }
 
 // ------------------------------------------------------------------ motion
-// Distance covered after t seconds of a run from rest to rest (or from speed v0) taking T seconds over D metres.
-export function profile(D, T, v0, a, vmax) {
-	if (T <= 0.5) return { D, T: Math.max(T, 0.5), v0, vc: D / Math.max(T, 0.5), a: 0, lin: true }
-	// find cruise speed vc such that the run covers D in T: accelerate (or brake) from v0 to vc, cruise, brake to 0.
+// A run of D metres taking T seconds, from speed v0 to speed v1 (at rest, unless given): accelerate (or brake)
+// to a cruise speed vc, hold it, then brake (or accelerate) to v1.
+export function profile(D, T, v0, a, vmax, v1 = 0) {
+	if (T <= 0.5) return { D, T: Math.max(T, 0.5), v0, v1: D / Math.max(T, 0.5), vc: D / Math.max(T, 0.5), a: 0, lin: true }
+	// find cruise speed vc such that the run covers D in T
 	const dist = (vc) => {
-		const t1 = Math.abs(vc - v0) / a, t3 = vc / a
+		const t1 = Math.abs(vc - v0) / a, t3 = Math.abs(vc - v1) / a
 		if (t1 + t3 > T) return -1
-		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + (vc / 2) * t3
+		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + ((vc + v1) / 2) * t3
 	}
-	let lo = 0, hi = Math.max(vmax * 1.6, v0)
-	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, vc: D / T, a, lin: true }
+	let lo = 0, hi = Math.max(vmax * 1.6, v0, v1)
+	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, v1: D / T, vc: D / T, a, lin: true }
 	for (let k = 0; k < 40; k++) {
 		const m = (lo + hi) / 2
 		const d = dist(m)
@@ -117,14 +118,15 @@ export function profile(D, T, v0, a, vmax) {
 	// no cruise speed fits (the run is too far for the time, even at full acceleration): run it at constant speed
 	// rather than fall short and jump at the end
 	const got = dist(vc)
-	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, vc: D / T, a, lin: true }
-	return { D, T, v0, vc, a, t1: Math.abs(vc - v0) / a, t3: vc / a }
+	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, v1: D / T, vc: D / T, a, lin: true }
+	return { D, T, v0, v1, vc, a, t1: Math.abs(vc - v0) / a, t3: Math.abs(vc - v1) / a }
 }
 export function profileAt(p, t) {
 	if (t <= 0) return [0, p.v0]
-	if (t >= p.T) return [p.D, 0]
+	if (t >= p.T) return [p.D, p.v1 ?? 0]
 	if (p.lin) return [(p.D * t) / p.T, p.D / p.T]
 	const { v0, vc, a, t1, t3, T } = p
+	const v1 = p.v1 ?? 0
 	const s1 = ((v0 + vc) / 2) * t1
 	if (t < t1) {
 		const acc = vc > v0 ? a : -a
@@ -134,7 +136,37 @@ export function profileAt(p, t) {
 	const tc = T - t3
 	const s2 = s1 + vc * (tc - t1)
 	const u = t - tc
-	return [Math.min(p.D, s2 + vc * u - 0.5 * a * u * u), vc - a * u]
+	const acc = v1 > vc ? a : -a
+	return [Math.min(p.D, s2 + vc * u + 0.5 * acc * u * u), vc + acc * u]
+}
+// The shortest time to drive D metres from v0 to v1 with acceleration a and a top speed of vmax.
+export function quickest(D, v0, v1, a, vmax) {
+	// peak speed if it never cruises: accelerate from v0 and brake to v1 over D
+	const vp = Math.sqrt(Math.max(0, (2 * a * D + v0 * v0 + v1 * v1) / 2))
+	if (vp <= vmax) return Math.max(0, (vp - v0) / a) + Math.max(0, (vp - v1) / a) || D / Math.max(v0, v1, 0.1)
+	const d1 = (vmax * vmax - v0 * v0) / (2 * a), d3 = (vmax * vmax - v1 * v1) / (2 * a)
+	return (vmax - v0) / a + (vmax - v1) / a + (D - d1 - d3) / vmax
+}
+
+// How a vehicle with no timetable (a bus) covers D metres in T seconds, as a list of [{T, D, prof} | {T, stand: true}].
+// It never creeps: if the distance is short for the time, it stood for part of it (first, if it was standing at a
+// stop when the time began; otherwise last, as at a stop or a light ahead) and drove the rest at a brisk pace.
+// It never goes faster than vmax: if it can't cover the distance in time, it takes longer (and falls behind).
+// o: { a, vmax, cruise (a brisk pace), v0 (its speed now), v1 (its speed at the end, if still moving), standFirst }
+export function drive(D, T, o) {
+	const { a, vmax, cruise, v0 = 0, v1 = 0, standFirst = false } = o
+	if (D < 1.5) return [{ T, stand: true }]
+	const tq = quickest(D, v0, v1, a, vmax)
+	if (tq >= T) return [{ T: tq, D, prof: profile(D, tq, v0, a, vmax, v1) }]
+	// fast enough on average to have kept moving
+	if (D / T >= cruise * 0.7) return [{ T, D, prof: profile(D, T, v0, a, vmax, v1) }]
+	// otherwise: drive at a brisk pace, ending at rest, and stand for the rest of the time
+	const start = standFirst ? 0 : v0
+	const td = Math.min(T, quickest(D, start, 0, a, Math.min(vmax, cruise)))
+	const run = { T: td, D, prof: profile(D, td, start, a, vmax, 0) }
+	const stand = { T: T - td, stand: true }
+	if (stand.T < 0.3) return [run]
+	return standFirst && v0 < 1 ? [stand, run] : [run, stand]
 }
 
 // ------------------------------------------------------------------ vehicles without a track
