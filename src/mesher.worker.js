@@ -371,7 +371,8 @@ function detailed(mb, f, h, seed) {
 	let wall = f.wall, wallMat = f.wallMat === 3 ? 2 : 1
 	if (!wall && WALL_BY_MAT[f.wallMat]) wall = pick(WALL_BY_MAT[f.wallMat], 2)
 	if (!wall) {
-		if (top > 45 && hash(seed + 3) < 0.65) (wall = pick(GLASS, 2)), (wallMat = 2)
+		// curtain walls for big towers only: a church tower among them is stone
+		if (top > 45 && area > 600 && hash(seed + 3) < 0.65) (wall = pick(GLASS, 2)), (wallMat = 2)
 		else wall = hash(seed + 5) < 0.5 ? pick(BRICK, 2) : pick(STONE, 2)
 	}
 	// no windows on small pieces: turrets, drums, chimneys

@@ -11,14 +11,17 @@
 // Roof shapes, in the order the data file numbers them.
 export const SHAPES = ['flat', 'gabled', 'hipped', 'pyramidal', 'dome', 'onion', 'skillion', 'gambrel', 'mansard', 'round', 'half-hipped', 'cone']
 export const shapeCode = (s) => {
+	s = String(s).split(';')[0].trim()
 	const i = SHAPES.indexOf(s)
 	if (i >= 0) return i
 	// close relatives
-	if (s === 'saltbox' || s === 'sawtooth' || s === 'crosspitched' || s === 'gabled_row') return 1
-	if (s === 'side_hipped' || s === 'quadruple_saltbox' || s === 'side_half-hipped') return 2
+	if (/saltbox$|^gabled|^pitched$|^sawtooth$|^crosspitched$/.test(s)) return 1
+	// "many": a roof of several pitches, which a hipped roof stands in for
+	if (s === 'side_hipped' || s === 'quadruple_saltbox' || s === 'side_half-hipped' || s === 'many') return 2
 	if (s === 'spire' || s === 'tented') return 3
 	if (s === 'lean_to' || s === 'shed' || s === 'monopitch') return 6
-	if (s === 'barrel' || s === 'arched' || s === 'vault') return 9
+	if (s === 'barrel' || s === 'arched' || s === 'vault' || s === 'round_gabled') return 9
+	if (s === 'side_mansard') return 8
 	return 0
 }
 

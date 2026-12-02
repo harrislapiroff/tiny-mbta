@@ -31,7 +31,7 @@ async function fetchOsm(file) {
 		.flatMap((k) => [`way["building"]["${k}"];`, `relation["building"]["${k}"];`])
 		.join('\n  ')
 	// every part, the buildings they belong to (found through the nodes they share), and the tagged buildings
-	const query = `[out:json][timeout:900][maxsize:1073741824][bbox:${bb}];
+	const query = `[out:json][timeout:300][maxsize:268435456][bbox:${bb}];
 (
   way["building:part"];
   relation["building:part"];
@@ -42,7 +42,7 @@ node(w.p)->.pn;
   way(bn.pn)["building"];
   ${tagged}
 );
-out tags geom qt;`
+out body geom qt;`
 	for (let attempt = 1; ; attempt++) {
 		console.log('overpass: fetching', bb, attempt > 1 ? `(attempt ${attempt})` : '')
 		try {
@@ -53,7 +53,8 @@ out tags geom qt;`
 			})
 			if (res.ok) {
 				const text = await res.text()
-				if (text.includes('"elements"')) {
+				// a query that ran out of time or memory still answers 200, with a remark and whatever it had
+				if (text.includes('"elements"') && !text.includes('"remark"')) {
 					writeFileSync(file, text)
 					return JSON.parse(text)
 				}

@@ -28,8 +28,22 @@ const NAMED = {
 	hotpink: '#d77ba3', deeppink: '#c9558a', darkorange: '#d47e3a', lightsalmon: '#e6a585', lightcoral: '#d98b86',
 	darkkhaki: '#b4aa74', moccasin: '#efdcb4', lemonchiffon: '#f5efc6', lightgoldenrodyellow: '#f0eecb',
 }
-/** A colour tag as [r, g, b] (0–255), or null. */
+/** A colour tag as [r, g, b] (0–255), or null. Garish ones are toned down, as paint and weather do. */
 export function parseColour(s) {
+	const c = rawColour(s)
+	return c && tone(c)
+}
+// Saturation held to 0.55 and lightness to 0.18–0.93 (HSL), keeping the hue.
+export function tone([r, g, b]) {
+	const mx = Math.max(r, g, b) / 255, mn = Math.min(r, g, b) / 255
+	const l = (mx + mn) / 2, d = mx - mn
+	const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1))
+	const L = Math.max(0.18, Math.min(0.93, l)), S = Math.min(0.55, sat)
+	if (L === l && S === sat) return [r, g, b]
+	const k = d === 0 ? 0 : (1 - Math.abs(2 * L - 1)) * S / d
+	return [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, (L + (v / 255 - l) * k) * 255))))
+}
+function rawColour(s) {
 	if (!s) return null
 	s = String(s).trim().toLowerCase().split(';')[0].trim()
 	let m = s.match(/^#?([0-9a-f]{6})$/)
@@ -37,11 +51,11 @@ export function parseColour(s) {
 	m = s.match(/^#([0-9a-f]{3})$/)
 	if (m) return [0, 1, 2].map((i) => parseInt(m[1][i] + m[1][i], 16))
 	const n = s.replace(/[\s_-]/g, '')
-	if (NAMED[n]) return parseColour(NAMED[n])
+	if (NAMED[n]) return rawColour(NAMED[n])
 	// "light brown", "dark red"
 	const lm = n.match(/^(light|dark)(.+)$/)
 	if (lm && NAMED[lm[2]]) {
-		const c = parseColour(NAMED[lm[2]])
+		const c = rawColour(NAMED[lm[2]])
 		return c.map((v) => Math.round(lm[1] === 'light' ? v + (255 - v) * 0.4 : v * 0.65))
 	}
 	return null
