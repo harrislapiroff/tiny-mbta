@@ -20,6 +20,7 @@ const GLASS = pal(['#9db3c4', '#a9bccb', '#8ea5b8', '#b4c2cc', '#90a8b5'])
 const WARE = pal(['#d9d5cc', '#cdc7bb', '#d3cfc6', '#c5c3be'])
 const ROOF_FLAT = pal(['#d5d1c8', '#cbc8c1', '#c1bfba', '#d8d0c2', '#bab9b5', '#cdc5b6', '#b1b0ad'])
 const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '#77706a', '#8a8e93'])
+// (street-light poles are material 7: painted metal, none of the stone walls' shading)
 const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9'), POLE = hexb('#4a4f56')
 const PLATFORM = hexb('#d7d3cb')
 
@@ -1135,7 +1136,7 @@ function mesh(key, lod) {
 						// a box centred on (cx, cy), half-length hl along (dx, dy), half-width hw across it
 						const box = (cx, cy, dx, dy, hl, hw, z0, z1) => {
 							const ex = -dy, ey = dx
-							mb.prism([[cx - dx * hl - ex * hw, cy - dy * hl - ey * hw], [cx + dx * hl - ex * hw, cy + dy * hl - ey * hw], [cx + dx * hl + ex * hw, cy + dy * hl + ey * hw], [cx - dx * hl + ex * hw, cy - dy * hl + ey * hw]], z0, z1, 0, POLE, 0)
+							mb.prism([[cx - dx * hl - ex * hw, cy - dy * hl - ey * hw], [cx + dx * hl - ex * hw, cy + dy * hl - ey * hw], [cx + dx * hl + ex * hw, cy + dy * hl + ey * hw], [cx - dx * hl + ex * hw, cy - dy * hl + ey * hw]], z0, z1, 7, POLE, 0)
 						}
 						box(px, py, ux, uy, 0.11, 0.11, z, z + poleH)
 						// the arm reaches out over the road (-n), with the lamp housing at its end

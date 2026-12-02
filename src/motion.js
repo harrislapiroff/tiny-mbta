@@ -103,7 +103,7 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 	// find cruise speed vc such that the run covers D in T
 	const dist = (vc) => {
 		const t1 = Math.abs(vc - v0) / a, t3 = Math.abs(vc - v1) / a
-		if (t1 + t3 > T) return -1
+		if (t1 + t3 > T + 1e-9) return -1
 		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + ((vc + v1) / 2) * t3
 	}
 	// (only cruise speeds it can reach from v0 and come back from to v1 within T: within aT/2 of their middle)
