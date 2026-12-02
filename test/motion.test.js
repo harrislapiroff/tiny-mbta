@@ -223,3 +223,29 @@ test('drive ends no faster than it can get to in the distance', () => {
 	assert.ok(Math.abs(profileAt(run.prof, 0)[1]) < 1e-9)
 	assert.ok(Math.abs(profileAt(run.prof, run.T)[0] - 40) < 0.5)
 })
+
+test('profile brakes harder rather than run past the distance', () => {
+	const p = profile(60.29, 9.25, 13.14, 1.2, 13.5, 6.52)
+	let last = 0
+	for (let t = 0; t <= 9.25; t += 0.05) {
+		const [s] = profileAt(p, t)
+		assert.ok(s <= 60.29 + 0.5 && s >= last - 1e-9, `s ${s} at ${t}`)
+		last = s
+	}
+	assert.ok(Math.abs(profileAt(p, 9.25)[1] - 6.52) < 1e-6)
+})
+
+test('profile never runs past its distance or backwards (random sweep)', () => {
+	let seed = 7
+	const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+	for (let k = 0; k < 20000; k++) {
+		const v0 = rnd() * 13.5, v1 = rnd() < 0.5 ? 0 : rnd() * 13.5, T = 2 + rnd() * 20, D = 1 + rnd() * 250
+		const p = profile(D, T, v0, 1.2, 13.5, v1)
+		let last = 0
+		for (let i = 0; i <= 40; i++) {
+			const [s] = profileAt(p, (p.T * i) / 40)
+			assert.ok(s <= D + 0.06 && s >= last - 0.06, JSON.stringify({ D, T, v0, v1, s, i }))
+			last = s
+		}
+	}
+})

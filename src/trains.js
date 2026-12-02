@@ -375,6 +375,9 @@ export class Trains {
 			const to = shape.at(s)
 			if (was && Math.hypot(was[0] - to[0], was[1] - to[1]) > 60) this.replace(rec, s, shape)
 			rec.sDisp = s
+			// (its plan was along the other shape)
+			rec.segs = null
+			rec.trackObs = undefined
 			rec.free = false
 			rec.glide = null
 			rec.glideObs = undefined
@@ -699,9 +702,9 @@ export class Trains {
 		const list = []
 		for (const rec of this.vehicles.values()) {
 			if (!rec.solo || rec.free || !rec.shape || rec.sDisp === undefined || rec.missing >= 3 || rec.off) continue
-			const [x, y, , h] = rec.shape.at(rec.sDisp)
+			const [x, y, z, h] = rec.shape.at(rec.sDisp)
 			const lat = this.lateral(rec, rec.sDisp)
-			const e = { rec, x: x - Math.sin(h) * lat, y: y + Math.cos(h) * lat, h, len: CAR[rec.model].len }
+			const e = { rec, x: x - Math.sin(h) * lat, y: y + Math.cos(h) * lat, z, h, len: CAR[rec.model].len }
 			list.push(e)
 			const c = Math.floor(e.x / G) * 4096 + Math.floor(e.y / G)
 			if (!grid.has(c)) grid.set(c, [])
@@ -718,6 +721,8 @@ export class Trains {
 			let limit = Infinity, lead = null
 			near(e, (o) => {
 				if (o.rec === A.overtake?.other) return
+				// (one on a bridge or in a tunnel over or under the other's road)
+				if (Math.abs(o.z - e.z) > 3) return
 				let dh = Math.atan2(Math.sin(o.h - e.h), Math.cos(o.h - e.h))
 				if (Math.abs(dh) > 0.6 || (o.x - e.x) * ux + (o.y - e.y) * uy <= from - A.sDisp) return
 				// the other's tail, on our path?

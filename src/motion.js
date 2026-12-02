@@ -121,6 +121,8 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 	// no cruise speed fits (the run is too far for the time, even at full acceleration): run it at constant speed
 	// rather than fall short and jump at the end
 	const got = dist(vc)
+	// even the slowest run it can make goes too far (it is going too fast for the distance): brake harder
+	if (got - D > 0.05) return a < 40 ? profile(D, T, v0, a * 1.5, vmax, v1) : { D, T, v0, v1, vc: D / T, a, lin: true }
 	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, v1, vc: D / T, a, lin: true }
 	return { D, T, v0, v1, vc, a, t1: Math.abs(vc - v0) / a, t3: Math.abs(vc - v1) / a }
 }
