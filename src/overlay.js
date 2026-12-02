@@ -217,9 +217,10 @@ export class Overlay {
 			// (room for the fan too, which reaches up to 6 px beyond the pill on the side it points to)
 			const F = 6
 			const fx0 = dir && dir[0] < -0.3 ? F : 0, fx1 = dir && dir[0] > 0.3 ? F : 0, fy0 = dir && dir[1] < -0.3 ? F : 0, fy1 = dir && dir[1] > 0.3 ? F : 0
-			if (!sel && !fits(x - w / 2 - fx0, y - 9 - fy0, x + w / 2 + fx1, y + 9 + fy1)) continue
+			// (a label faded away takes no room from the others)
 			const fade = t.rec.id === this.followed ? this.badgeA : 1
 			if (fade < 0.02) continue
+			if (!sel && !fits(x - w / 2 - fx0, y - 9 - fy0, x + w / 2 + fx1, y + 9 + fy1)) continue
 			const color = this.trains.colors[t.rec.model || t.rec.kind]
 			ctx.globalAlpha = (t.ghost && !sel ? 0.7 : 1) * fade
 			if (dir) fan(ctx, x, y, w, dir, color)

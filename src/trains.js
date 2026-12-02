@@ -364,6 +364,8 @@ export class Trains {
 			rec.glideObs = undefined
 			rec.shape = shape
 			rec.rig = null
+			rec.sPrev = s
+			rec.overtake = null
 		}
 		rec.sObs = r.s
 		if (rec.updated === rec.trackObs) return
@@ -486,20 +488,10 @@ export class Trains {
 		}
 		const prev = rec.shape
 		let track = prev && (prev === shape || prev.base === shape) ? prev : shape
-		let changed = prev !== track
+		const changed = prev !== track
 		const hint = !changed && rec.sDisp !== undefined ? rec.sDisp : undefined
 		let r = track.snap(rec.x, rec.y, hint, 2500)
 		if (r.d > 200) r = track.snap(rec.x, rec.y)
-		// starting its next trip at the end of the line: carry on round onto it, keeping its place and speed
-		if (changed && prev && rec.sDisp !== undefined) {
-			const j = this.turnRound(prev, rec.sDisp, shape, rec.x, rec.y)
-			if (j) {
-				;[track, r] = j
-				rec.sDisp -= track.offset
-				rec.obs = rec.obs.map(([t, s]) => [t, s - track.offset])
-				changed = false
-			}
-		}
 		rec.shape = track
 		rec.off = r.d > 300
 		// keep a short history for speed estimates
@@ -515,6 +507,11 @@ export class Trains {
 	}
 
 	stopS(shape, stopId, hint) {
+		// (a path joined at a terminal passes the terminal twice: its stops are its new trip's, from where that starts)
+		if (shape.base) {
+			const s = this.stopS(shape.base, stopId, hint === undefined ? undefined : hint - shape.baseAt)
+			return s === undefined ? undefined : s + shape.baseAt
+		}
 		const key = stopId
 		let s = shape.stopS.get(key)
 		if (s === undefined) {
@@ -805,6 +802,11 @@ export class Trains {
 		if (rec.free) {
 			if (rec.fx === undefined) return []
 			const car = { x: rec.fx, y: rec.fy, z: 0, h: rec.fh, ht: rec.fh, pitch: 0, tail: false }
+			if (rec.model === 'Mattapan')
+				return [
+					{ ...car, model: 'Mattapan', lead: true, len: CAR.Mattapan.len },
+					{ ...car, model: 'pole', lead: false, len: POLE.reach, noShadow: true, width: this.meshes.Mattapan.model.width },
+				]
 			if (rec.model !== 'SL') return [{ ...car, model: rec.model, lead: true, len: CAR[rec.model].len }]
 			const j = CAR.SL.joint, jx = rec.fx + Math.cos(rec.fh) * j, jy = rec.fy + Math.sin(rec.fh) * j
 			return [

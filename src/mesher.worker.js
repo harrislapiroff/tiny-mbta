@@ -1223,7 +1223,7 @@ function mesh(key, lod) {
 			const bb = emptyBox()
 			for (const k of list) {
 				const f = blk.detail[k]
-				const top = detailed(mb, f, det.heights[k], (Math.imul(f.group + 1, 2246822519) ^ Math.imul(bi * 64 + bj, 40503)) >>> 0)
+				const top = detailed(mb, f, det.heights[k], (Math.imul(f.seed + 1, 2246822519) ^ 0x5bd1e995) >>> 0)
 				for (const [x, y] of f.rings[0]) grow(bb, x, y, 2, top + 2)
 			}
 			if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
@@ -1267,8 +1267,13 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
 			const u8 = new Uint8Array(await ds.arrayBuffer())
 			const keys = parseRegion(u8)
 			if (m.dbuf) {
-				const dz = new Response(new Blob([m.dbuf]).stream().pipeThrough(new DecompressionStream('gzip')))
-				for (const [k, list] of decode(new Uint8Array(await dz.arrayBuffer()))) if (blocks.has(k)) blocks.get(k).detail = list
+				// (optional: a damaged file only loses the detailed buildings)
+				try {
+					const dz = new Response(new Blob([m.dbuf]).stream().pipeThrough(new DecompressionStream('gzip')))
+					for (const [k, list] of decode(new Uint8Array(await dz.arrayBuffer()))) if (blocks.has(k)) blocks.get(k).detail = list
+				} catch (err) {
+					console.warn('detail', m.id, err)
+				}
 			}
 			self.postMessage({ type: 'region', id: m.id, keys })
 		} else if (m.type === 'mesh') {

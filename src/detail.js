@@ -3,7 +3,8 @@
 //   blocks: u(count), then per block u(i) u(j) u(count) and its buildings, rings delta-coded in decimetres from the
 //   block's corner. Per building: byte flags (F_ below), u(height dm), u(min height dm), and unless it is only an outline for
 //   covering (flag 2): byte shape, u(roof height dm), byte wall material, byte roof material, [rgb wall], [rgb roof],
-//   [u(direction degrees)], u(this index − group's first index); then u(rings) and the rings.
+//   [u(direction degrees)], u(this index − group's first index), u(the group's id across the whole map, for picking
+//   colours alike in every block); then u(rings) and the rings.
 export const DQ = 10
 export const F_PART = 1, F_COVER = 2, F_LEVELS = 4, F_ACROSS = 8, F_WALL = 16, F_ROOF = 32, F_DIR = 64, F_PLAIN = 128
 class W {
@@ -50,6 +51,7 @@ export function encode(blocks) {
 				if (f.roof) f.roof.forEach((v) => w.byte(v))
 				if (f.dir != null) w.u(f.dir)
 				w.u(Math.max(0, k - (f.groupK ?? k)))
+				w.u(f.group ?? 0)
 			}
 			w.u(f.rings.length)
 			for (const r of f.rings) {
@@ -102,6 +104,7 @@ export function decode(u8) {
 				f.dir = fl & F_DIR ? u() : null
 				f.plain = !!(fl & F_PLAIN)
 				f.group = k - u()
+				f.seed = u()
 			}
 			const nr = u()
 			f.rings = []

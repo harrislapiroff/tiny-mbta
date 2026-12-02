@@ -99,7 +99,7 @@ export class Shape {
 // A run of D metres taking T seconds, from speed v0 to speed v1 (at rest, unless given): accelerate (or brake)
 // to a cruise speed vc, hold it, then brake (or accelerate) to v1.
 export function profile(D, T, v0, a, vmax, v1 = 0) {
-	if (T <= 0.5) return { D, T: Math.max(T, 0.5), v0, v1: D / Math.max(T, 0.5), vc: D / Math.max(T, 0.5), a: 0, lin: true }
+	if (T <= 0.5) return { D, T: Math.max(T, 0.5), v0, v1, vc: D / Math.max(T, 0.5), a: 0, lin: true }
 	// find cruise speed vc such that the run covers D in T
 	const dist = (vc) => {
 		const t1 = Math.abs(vc - v0) / a, t3 = Math.abs(vc - v1) / a
@@ -107,7 +107,7 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 		return ((v0 + vc) / 2) * t1 + vc * (T - t1 - t3) + ((vc + v1) / 2) * t3
 	}
 	let lo = 0, hi = Math.max(vmax * 1.6, v0, v1)
-	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, v1: D / T, vc: D / T, a, lin: true }
+	if (dist(hi) < D && dist(hi) >= 0) return { D, T, v0, v1, vc: D / T, a, lin: true }
 	for (let k = 0; k < 40; k++) {
 		const m = (lo + hi) / 2
 		const d = dist(m)
@@ -118,7 +118,7 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 	// no cruise speed fits (the run is too far for the time, even at full acceleration): run it at constant speed
 	// rather than fall short and jump at the end
 	const got = dist(vc)
-	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, v1: D / T, vc: D / T, a, lin: true }
+	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, v1, vc: D / T, a, lin: true }
 	return { D, T, v0, v1, vc, a, t1: Math.abs(vc - v0) / a, t3: Math.abs(vc - v1) / a }
 }
 export function profileAt(p, t) {

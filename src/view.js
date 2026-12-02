@@ -263,7 +263,8 @@ export class View {
 			}
 		}
 		// hold the fog a little longer (up to a second or so) while the map there is still being drawn
-		if (cut && cut.moved && this.mapBusy && now - cut.t0 > FOG_IN + FOG_HOLD / 2 && now - cut.t0 < FOG_IN + FOG_HOLD && now - cut.movedAt < 1200) cut.t0 = now - FOG_IN - FOG_HOLD / 2
+		// (judged from the frame after the move, when mapBusy describes the new place)
+		if (cut && cut.moved && now > cut.movedAt && this.mapBusy && now - cut.t0 > FOG_IN + FOG_HOLD / 2 && now - cut.movedAt < 1200) cut.t0 = Math.max(cut.t0, now - FOG_IN - FOG_HOLD / 2)
 		if (cut && now - cut.t0 >= FOG_IN + FOG_HOLD + FOG_OUT) this.fogCut = null
 		// while the fog comes in the camera waits, rather than sweeping across the map under it
 		if (this.follow && !(cut && !cut.moved)) {
