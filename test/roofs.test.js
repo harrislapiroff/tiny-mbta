@@ -172,7 +172,7 @@ test('the fixture: parts replace their building, tagged buildings stay, and the 
 	assert.equal(whole.length, 7) // the two outlines with parts are gone
 	// the dome takes its colour from roof:colour; the base part its material, and the building's colour
 	const dome = parts.find((p) => p.shape === 4)
-	assert.deepEqual(dome.roof, parseColour('gold'))
+	assert.deepEqual(dome.roof, parseColour('gold', 0.6))
 	const base = parts.find((p) => p.h === 20 && p.mh === 0)
 	assert.equal(base.wallMat, 1)
 	assert.deepEqual(base.wall, parseColour('red'))

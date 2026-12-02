@@ -353,6 +353,11 @@ void main() {
 		c *= 0.94 + 0.12 * vnoise(vWorld / 3.0);
 	} else if (mat == 0) {
 		c *= 0.96 + 0.08 * vnoise(vWorld / 4.0);
+		// plain walls (churches, towers, parapets): faint courses of stone and a little grime at the foot
+		if (abs(n.z) < 0.5) {
+			c *= 1.0 - 0.05 * detail * smoothstep(0.38, 0.5, abs(fract(vUV.y / 0.7) - 0.5));
+			c *= mix(0.88, 1.0, smoothstep(0.0, 3.0, vUV.y));
+		}
 	} else if (mat == 3) {
 		c *= mix(0.8, 1.0, smoothstep(0.0, 2.5, vUV.y));
 	}

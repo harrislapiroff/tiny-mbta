@@ -375,8 +375,8 @@ function detailed(mb, f, h, seed) {
 		if (top > 45 && area > 600 && hash(seed + 3) < 0.65) (wall = pick(GLASS, 2)), (wallMat = 2)
 		else wall = hash(seed + 5) < 0.5 ? pick(BRICK, 2) : pick(STONE, 2)
 	}
-	// no windows on small pieces: turrets, drums, chimneys
-	if (area < 30 || eave - mh < 2) wallMat = 0
+	// no rows of windows on churches, or on small pieces: turrets, drums, chimneys
+	if (f.plain || area < 30 || eave - mh < 2) wallMat = 0
 	const roof = f.roof || ROOF_BY_MAT[f.roofMat] || (shape ? pick(ROOF_PITCH, 4) : pick(ROOF_FLAT, 1))
 	const roofMat = shape ? 4 : 0
 	const a = Math.floor(hash(seed + 9) * 255)

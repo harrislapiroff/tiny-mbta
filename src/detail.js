@@ -1,11 +1,11 @@
 // The detailed buildings' data file: written by tools/data/buildings_detail.mjs, read by the mesher worker.
 // One gzipped file per map region (d_I_J.bin, next to I_J.bin), varints as in stage3.py:
 //   blocks: u(count), then per block u(i) u(j) u(count) and its buildings, rings delta-coded in decimetres from the
-//   block's corner. Per building: byte flags, u(height dm), u(min height dm), and unless it is only an outline for
+//   block's corner. Per building: byte flags (F_ below), u(height dm), u(min height dm), and unless it is only an outline for
 //   covering (flag 2): byte shape, u(roof height dm), byte wall material, byte roof material, [rgb wall], [rgb roof],
 //   [u(direction degrees)], u(this index − group's first index); then u(rings) and the rings.
 export const DQ = 10
-export const F_PART = 1, F_COVER = 2, F_LEVELS = 4, F_ACROSS = 8, F_WALL = 16, F_ROOF = 32, F_DIR = 64
+export const F_PART = 1, F_COVER = 2, F_LEVELS = 4, F_ACROSS = 8, F_WALL = 16, F_ROOF = 32, F_DIR = 64, F_PLAIN = 128
 class W {
 	constructor() {
 		this.b = []
@@ -37,7 +37,7 @@ export function encode(blocks) {
 		const cur = [0, 0]
 		items.forEach(({ f, cover }, k) => {
 			let fl = (f.isPart ? F_PART : 0) | (cover ? F_COVER : 0) | (f.levelsOnly ? F_LEVELS : 0)
-			if (!cover) fl |= (f.across ? F_ACROSS : 0) | (f.wall ? F_WALL : 0) | (f.roof ? F_ROOF : 0) | (f.dir != null ? F_DIR : 0)
+			if (!cover) fl |= (f.across ? F_ACROSS : 0) | (f.wall ? F_WALL : 0) | (f.roof ? F_ROOF : 0) | (f.dir != null ? F_DIR : 0) | (f.plain ? F_PLAIN : 0)
 			w.byte(fl)
 			w.u(f.h * 10)
 			w.u(f.mh * 10)
@@ -100,6 +100,7 @@ export function decode(u8) {
 				f.wall = fl & F_WALL ? [byte(), byte(), byte()] : null
 				f.roof = fl & F_ROOF ? [byte(), byte(), byte()] : null
 				f.dir = fl & F_DIR ? u() : null
+				f.plain = !!(fl & F_PLAIN)
 				f.group = k - u()
 			}
 			const nr = u()

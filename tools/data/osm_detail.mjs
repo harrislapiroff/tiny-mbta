@@ -28,17 +28,20 @@ const NAMED = {
 	hotpink: '#d77ba3', deeppink: '#c9558a', darkorange: '#d47e3a', lightsalmon: '#e6a585', lightcoral: '#d98b86',
 	darkkhaki: '#b4aa74', moccasin: '#efdcb4', lemonchiffon: '#f5efc6', lightgoldenrodyellow: '#f0eecb',
 }
-/** A colour tag as [r, g, b] (0–255), or null. Garish ones are toned down, as paint and weather do. */
-export function parseColour(s) {
+/**
+ * A colour tag as [r, g, b] (0–255), or null. Garish ones are toned down, as paint and weather do: walls more than
+ * roofs, which may be gilded or copper.
+ */
+export function parseColour(s, maxSat = 0.33) {
 	const c = rawColour(s)
-	return c && tone(c)
+	return c && tone(c, maxSat)
 }
-// Saturation held to 0.55 and lightness to 0.18–0.93 (HSL), keeping the hue.
-export function tone([r, g, b]) {
+// Saturation held to maxSat and lightness to 0.24–0.93 (HSL), keeping the hue.
+export function tone([r, g, b], maxSat = 0.33) {
 	const mx = Math.max(r, g, b) / 255, mn = Math.min(r, g, b) / 255
 	const l = (mx + mn) / 2, d = mx - mn
 	const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1))
-	const L = Math.max(0.18, Math.min(0.93, l)), S = Math.min(0.55, sat)
+	const L = Math.max(0.24, Math.min(0.93, l)), S = Math.min(maxSat, sat)
 	if (L === l && S === sat) return [r, g, b]
 	const k = d === 0 ? 0 : (1 - Math.abs(2 * L - 1)) * S / d
 	return [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, (L + (v / 255 - l) * k) * 255))))
@@ -102,6 +105,8 @@ export const wallMaterial = (s) => code(WALL, s)
 export const roofMaterial = (s) => code(ROOF, s)
 
 const LEVEL = 3.2, ROOF_LEVEL = 3
+// Buildings without rows of office windows: churches, their towers and steeples, chimneys
+const PLAIN = /^(church|cathedral|chapel|mosque|synagogue|temple|shrine|religious|tower|steeple|spire|bell_tower|belfry|chimney|stack|water_tower|dome|roof)$/
 /**
  * What a building or building part says about its shape, from its tags: heights in metres (0 where unknown),
  * roof shape code, roof height (0 where unknown), direction, orientation, colours and materials.
@@ -136,8 +141,9 @@ export function readTags(t) {
 		dir: parseDirection(t['roof:direction']),
 		across: String(t['roof:orientation'] || '').trim().toLowerCase() === 'across',
 		wall: parseColour(t['building:colour'] || (isPart ? t.colour : null)),
-		roof: parseColour(t['roof:colour']),
+		roof: parseColour(t['roof:colour'], 0.6),
 		wallMat: wallMaterial(t['building:material'] || t['building:facade:material']),
+		plain: PLAIN.test(t.building || '') || t.amenity === 'place_of_worship' || PLAIN.test(t.man_made || '') || PLAIN.test(t['building:part'] || ''),
 		roofMat: roofMaterial(t['roof:material']),
 	}
 }
@@ -272,6 +278,7 @@ export function features(osm, project, keep = () => true) {
 				p.wallMat ||= b.wallMat
 				p.roof ||= b.roof
 				p.roofMat ||= b.roofMat
+				p.plain ||= b.plain
 			}
 		} else if (detailed(b)) out.push(b)
 	})
