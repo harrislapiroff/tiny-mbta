@@ -151,8 +151,9 @@ export function quickest(D, v0, v1, a, vmax) {
 	// peak speed if it never cruises: accelerate from v0 and brake to v1 over D
 	const vp = Math.sqrt(Math.max(0, (2 * a * D + v0 * v0 + v1 * v1) / 2))
 	if (vp <= vmax) return Math.max(0, (vp - v0) / a) + Math.max(0, (vp - v1) / a) || D / Math.max(v0, v1, 0.1)
-	const d1 = (vmax * vmax - v0 * v0) / (2 * a), d3 = (vmax * vmax - v1 * v1) / (2 * a)
-	return (vmax - v0) / a + (vmax - v1) / a + (D - d1 - d3) / vmax
+	// (from or to a speed above vmax, slowing to it)
+	const d1 = Math.abs(vmax * vmax - v0 * v0) / (2 * a), d3 = Math.abs(vmax * vmax - v1 * v1) / (2 * a)
+	return Math.abs(vmax - v0) / a + Math.abs(vmax - v1) / a + (D - d1 - d3) / vmax
 }
 
 // How a vehicle with no timetable (a bus) covers D metres in T seconds, as a list of [{T, D, prof} | {T, stand: true}].

@@ -351,6 +351,7 @@ export class Trains {
 				if (rec.segs) for (const g of rec.segs) (g.s0 -= track.offset), (g.s1 -= track.offset)
 				rec.sPrev = rec.sDisp
 				rec.overtake = null
+				rec.rig = null
 				rec.shape = track
 			}
 		} else if (!same) {
@@ -379,9 +380,9 @@ export class Trains {
 		const now = this.now()
 		let D = r.s - rec.sDisp
 		// turned back, started the trip again from the top, or reported far away after a silence: place it afresh
-		// (a little backwards is just the position wandering: it stands)
 		const tooFar = FLAGS.has('elastic') ? D / P.vmax > ELASTIC_MAX : D > Math.max(REPLACE_BEHIND, P.vmax * T * 1.5)
-		if (D < -40 || tooFar) {
+		// (up to REPLACE_AHEAD behind is the run-on after a late report, or the position wandering: it stands)
+		if (D < -REPLACE_AHEAD || tooFar) {
 			this.replace(rec, r.s)
 			rec.segs = null
 			return
