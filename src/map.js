@@ -43,6 +43,7 @@ export class MapRenderer {
 			if (!this.regions.has(b.r)) this.regions.set(b.r, { name: b.r, state: 'idle', keys: [], bb: [...b.bb] })
 			const r = this.regions.get(b.r)
 			r.keys.push(key)
+			if (b.d) r.detail = true
 			r.bb = [Math.min(r.bb[0], b.bb[0]), Math.min(r.bb[1], b.bb[1]), Math.max(r.bb[2], b.bb[2]), Math.max(r.bb[3], b.bb[3]), Math.max(r.bb[4], b.bb[4])]
 		}
 		const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1))
@@ -72,13 +73,17 @@ export class MapRenderer {
 	}
 	fetchRegion(r) {
 		r.state = 'loading'
-		fetch(this.base + `map/${r.name}.bin`)
-			.then((res) => {
+		const get = (name) =>
+			fetch(this.base + `map/${name}.bin`).then((res) => {
 				if (!res.ok) throw new Error(res.status)
 				return res.arrayBuffer()
 			})
-			.then((buf) => {
-				r.worker.postMessage({ type: 'region', id: r.name, buf }, [buf])
+		// the detailed buildings (OSM building parts) come in a file of their own beside the region's
+		// (optional: without it the region still loads, with plain buildings)
+		const detail = r.detail ? get(`d_${r.name}`).catch((e) => (console.warn('detail', r.name, e), null)) : null
+		Promise.all([get(r.name), detail])
+			.then(([buf, dbuf]) => {
+				r.worker.postMessage({ type: 'region', id: r.name, buf, dbuf }, dbuf ? [buf, dbuf] : [buf])
 			})
 			.catch((e) => {
 				// back off, so a missing file or a dropped connection isn't retried every frame

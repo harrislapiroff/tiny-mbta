@@ -308,16 +308,25 @@ void main() {
 	float emit = 0.0;
 	float detail = clamp((uPpm - 0.9) / 1.6, 0.0, 1.0);
 	float px = 1.0 / max(uPpm, 1e-3);
-	if (vMat == 1 || vMat == 2) {
+	int mat = vMat;
+	if (mat == 5) {
+		// a terrace of row houses: every house a little different, a few in brownstone or painted
+		float r5 = hash12(vec2(floor(vUV.x / 6.2), vRnd * 91.0));
+		c *= mix(0.84, 1.1, hash12(vec2(floor(vUV.x / 6.2), 3.0 + vRnd * 17.0)));
+		if (r5 < 0.18) c = mix(c, vec3(0.55, 0.38, 0.30), 0.6);
+		else if (r5 < 0.26) c = mix(c, vec3(0.86, 0.81, 0.71), 0.75);
+		mat = 1;
+	}
+	if (mat == 1 || mat == 2) {
 		float z = vUV.y;
 		// a little grime at the base, a lighter cornice at the top of each floor
 		c *= mix(0.84, 1.0, smoothstep(0.0, 3.5, z));
-		float floorH = vMat == 2 ? 3.9 : 3.3;
+		float floorH = mat == 2 ? 3.9 : 3.3;
 		float fl = floor(z / floorH);
 		float fz = z - fl * floorH;
 		float win = 0.0;
 		vec2 cell;
-		if (vMat == 2) {
+		if (mat == 2) {
 			float glass = smoothstep(0.85 - px, 0.85 + px, fz) * (1.0 - smoothstep(floorH - 0.25 - px, floorH - 0.25 + px, fz));
 			float mull = abs(fract(vUV.x / 1.55) - 0.5) * 1.55;
 			win = glass * smoothstep(0.04, 0.04 + px, mull);
@@ -331,20 +340,25 @@ void main() {
 		}
 		float r = hash12(cell + vRnd * 113.0);
 		vec3 glassCol = mix(vec3(0.27, 0.33, 0.41), vec3(0.55, 0.65, 0.76), clamp(0.25 + 0.5 * n.x * -0.5 + r * 0.25, 0.0, 1.0));
-		c = mix(c, glassCol, win * detail * (vMat == 2 ? 0.8 : 0.9));
+		c = mix(c, glassCol, win * detail * (mat == 2 ? 0.8 : 0.72));
 		emit = win * step(r, 0.36 + 0.2 * vRnd) * (0.55 + 0.45 * hash12(cell.yx + 7.0));
 		// far out, windows are smaller than a pixel: glow with their average instead
-		vec2 big = floor(vec2(vUV.x / 2.7, z / (vMat == 2 ? 3.9 : 3.3)));
+		vec2 big = floor(vec2(vUV.x / 2.7, z / (mat == 2 ? 3.9 : 3.3)));
 		float far = step(0.7 - 0.15 * vRnd, hash12(big + vRnd * 31.0)) * 0.3 * step(1.0, z) * (1.0 - smoothstep(-0.2, 0.6, n.z));
 		emit = mix(far, emit, detail);
-	} else if (vMat == 4) {
+	} else if (mat == 4) {
 		// shingle courses
 		float course = abs(fract(dot(vWorld, normalize(n.xy + 1e-4)) / 0.55) - 0.5);
 		c *= 1.0 - 0.06 * smoothstep(0.3, 0.5, course) * detail;
 		c *= 0.94 + 0.12 * vnoise(vWorld / 3.0);
-	} else if (vMat == 0) {
+	} else if (mat == 0) {
 		c *= 0.96 + 0.08 * vnoise(vWorld / 4.0);
-	} else if (vMat == 3) {
+		// plain walls (churches, towers, parapets): faint courses of stone and a little grime at the foot
+		if (abs(n.z) < 0.5) {
+			c *= 1.0 - 0.05 * detail * smoothstep(0.38, 0.5, abs(fract(vUV.y / 0.7) - 0.5));
+			c *= mix(0.88, 1.0, smoothstep(0.0, 3.0, vUV.y));
+		}
+	} else if (mat == 3) {
 		c *= mix(0.8, 1.0, smoothstep(0.0, 2.5, vUV.y));
 	}
 	float sh = shadowAt(vLight, 0.0005);
@@ -425,13 +439,13 @@ out float vZ;
 void main() {
 	float h = iGlow.w;
 	if (uPart == 0) {
-		// the pool: a disc on the ground, as wide as the lamp is high and a bit more
-		vR = h * 1.6;
+		// the pool: a disc on the ground, a little wider than the lamp is high
+		vR = h * 1.3;
 		gl_Position = projectRel(vec3(iGlow.xy, iGlow.z) + uBlock);
 		gl_PointSize = max(2.0, 2.0 * vR * uPpm);
 	} else {
 		// the lamp: a bright point with a small halo, nudged towards the camera so its own housing doesn't hide it
-		vR = 1.4;
+		vR = 1.0;
 		gl_Position = projectRel(vec3(iGlow.xy, iGlow.z + h) + uBlock);
 		gl_Position.z -= 1.2 * uProj.z;
 		gl_PointSize = max(3.0, 2.0 * vR * uPpm);
@@ -454,10 +468,10 @@ void main() {
 		float q = dot(g, g) / (vR * vR);
 		if (q > 1.0) discard;
 		// a lamp at height h lights the ground at distance d as h^3 / (h^2 + d^2)^1.5, faded out at the edge
-		float h = vR / 1.6;
+		float h = vR / 1.3;
 		float k = h * h / (h * h + dot(g, g));
 		float e = k * sqrt(k) * (1.0 - q) * (1.0 - q);
-		oEmit = vec4(e * 0.7, 0.0, 0.0, 0.0);
+		oEmit = vec4(e * 0.42, 0.0, 0.0, 0.0);
 		// the depth of the ground at this point, so buildings in front hide the light
 		gl_FragDepth = (vZ + (g.y * CS - 0.15) * uProj.z) * 0.5 + 0.5;
 	} else {
@@ -466,7 +480,7 @@ void main() {
 		float px = 1.0 / max(vR * uPpm, 1.0);
 		float core = 1.0 - smoothstep(0.2, 0.2 + 2.0 * px, r);
 		float halo = (1.0 - r) * (1.0 - r);
-		oEmit = vec4(core + halo * 0.45, 0.0, 0.0, 0.0);
+		oEmit = vec4(core * 0.9 + halo * 0.3, 0.0, 0.0, 0.0);
 		gl_FragDepth = vZ * 0.5 + 0.5;
 	}
 }`

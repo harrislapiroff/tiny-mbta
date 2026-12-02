@@ -2,8 +2,8 @@
 import { program, buffer } from './gl.js'
 import { SUN, project, hex, ROUTE_COLORS, kindOf, SILVER_LINE } from './config.js'
 import { plane, depth, IDENTITY } from './camera.js'
-import { Shape, undelta, profile, profileAt, bearingToHeading, turnToward } from './motion.js'
-import { transitCar, coach, cabCar, locomotive, bus, pcc, CAR } from './models.js'
+import { Shape, undelta, profile, profileAt, drive, braking, joinShapes, bearingToHeading, turnToward } from './motion.js'
+import { transitCar, coach, cabCar, locomotive, bus, pcc, trolleyPole, POLE, section, CAR } from './models.js'
 import { DEPTH_MIN, DEPTH_MAX } from './map.js'
 
 const API = 'https://api-v3.mbta.com'
@@ -22,9 +22,25 @@ export const PARAMS = {
 	CR: { a: 0.55, vmax: 35, dwell: 45 },
 	// Single vehicles that aren't run to predictions: they follow their route shape from report to report (see
 	// placeSolo). The trolley's shapes are in transit.json with the trains'; the buses' arrive later (loadBuses).
-	Mattapan: { solo: true, vmax: 18 },
-	Bus: { solo: true, vmax: 25 },
+	// (a: acceleration and braking; vmax: the most they ever do, catching up included; cruise: a brisk pace on a
+	// city street, for the driving between standing still)
+	Mattapan: { solo: true, a: 1.0, vmax: 17, cruise: 10 },
+	Bus: { solo: true, a: 1.2, vmax: 13.5, cruise: 9 },
 }
+// A vehicle drawn further than this behind (or ahead of) where its positions put it is placed afresh, fading out
+// where it was while it fades in where it is, over FADE seconds.
+const REPLACE_BEHIND = 240, REPLACE_AHEAD = 120, FADE = 1.4
+// how far a vehicle held in a queue may fall behind its positions before it is placed afresh anyway
+const HELD_MAX = 600
+// ?flags=elastic: a vehicle that falls behind its positions (after a silence in the feed, say) drives the stretch it
+// missed instead of being placed afresh, as long as that leaves it no more than ELASTIC_MAX seconds behind.
+const FLAGS = new Set(typeof location === 'undefined' ? [] : (new URLSearchParams(location.search).get('flags') || '').split(',').filter(Boolean))
+const ELASTIC_MAX = 420
+// Queueing: the gap kept behind the vehicle in front, standing (m) and per m/s of speed (s); and overtaking:
+// a lane's width, the distance taken to pull out or back in, and how far clear of the other's nose to pull back in.
+const GAP = 1.8, HEADWAY = 0.9, LANE = 3.2, PULL = 20, CLEAR = 7
+// Where along a rail car its trucks are, as a fraction of its length: the body is a rigid chord between them.
+const TRUCKS = { coach: 0.75, cab: 0.75, loco: 0.66, Mattapan: 0.63 }
 const ON_ROUTE = 45 // metres: a bus further than this from its route shape is treated as off it
 const PREDICTION_FIELDS = 'fields[prediction]=arrival_time,departure_time,stop_sequence,status,schedule_relationship,trip,stop,vehicle'
 const toPrediction = (p) => {
@@ -44,7 +60,9 @@ export class Trains {
 		this.selected = null
 		this.listeners = new Set()
 		this.stopNames = new Map() // names of stops outside transit.json (bus stops), learned from predictions
+		this.busStops = new Map() // and where they are: id -> { x, y, n }
 		this.showBuses = true
+		this.fading = [] // vehicles fading out where they were, after being placed afresh: { cars, alpha, rec }
 	}
 	async load() {
 		const t = await (await fetch(this.base + 'transit.json')).json()
@@ -111,7 +129,12 @@ export class Trains {
 	/** Where a vehicle is drawn: [x, y, z] in map metres. */
 	position(rec) {
 		if (rec.free) return rec.fx === undefined ? null : [rec.fx, rec.fy, 0]
-		return rec.shape && rec.sDisp !== undefined ? rec.shape.at(rec.sDisp) : null
+		if (!rec.shape || rec.sDisp === undefined) return null
+		const p = rec.shape.at(rec.sDisp)
+		// (a lane over, while overtaking)
+		const lat = this.lateral(rec, rec.sDisp)
+		if (lat) (p[0] -= Math.sin(p[3]) * lat), (p[1] += Math.cos(p[3]) * lat)
+		return p
 	}
 	/** Show or hide buses. Hidden buses aren't requested from the feed either. */
 	setBuses(on) {
@@ -219,8 +242,16 @@ export class Trains {
 		this.lastSelectedPoll = Date.now()
 		const tripId = rec.tripId
 		try {
-			const j = await this.get(`/predictions?filter[trip]=${encodeURIComponent(tripId)}&include=stop&fields[stop]=name&${PREDICTION_FIELDS}`)
-			for (const s of j.included || []) if (s.type === 'stop') this.stopNames.set(s.id, s.attributes.name)
+			const j = await this.get(`/predictions?filter[trip]=${encodeURIComponent(tripId)}&include=stop&fields[stop]=name,latitude,longitude&${PREDICTION_FIELDS}`)
+			for (const s of j.included || []) {
+				if (s.type !== 'stop') continue
+				this.stopNames.set(s.id, s.attributes.name)
+				// where it is, so it can be marked on the road ahead (bus stops aren't in transit.json)
+				if (s.attributes.latitude != null) {
+					const [x, y] = project(s.attributes.longitude, s.attributes.latitude)
+					this.busStops.set(s.id, { x, y, n: s.attributes.name })
+				}
+			}
 			if (rec.tripId !== tripId) return
 			rec.preds = (j.data || []).filter((p) => !skipped(p)).map(toPrediction).sort((a, b) => a.seq - b.seq)
 			this.emit()
@@ -298,9 +329,23 @@ export class Trains {
 		rec.model = rec.kind === 'Bus' ? (SILVER_LINE[rec.route] ? 'SL' : 'Bus') : rec.kind
 		rec.off = !!b && (rec.x < b.X0 || rec.x > b.X1 || rec.y < b.Y0 || rec.y > b.Y1)
 		const shape = rec.kind !== 'Bus' || this.busShapes ? this.pickShape(rec) : null
-		const same = shape && rec.shape === shape && !rec.free
-		let r = shape && shape.snap(rec.x, rec.y, same ? rec.sDisp : undefined, 1500)
-		if (r && r.d > ON_ROUTE && same) r = shape.snap(rec.x, rec.y)
+		const prev = rec.free ? null : rec.shape
+		// (a path joined at a terminal counts as its new trip's shape)
+		const same = !!shape && !!prev && (prev === shape || prev.base === shape)
+		let track = same ? prev : shape
+		let r = track && track.snap(rec.x, rec.y, same ? rec.sDisp : undefined, 1500)
+		if (r && r.d > ON_ROUTE && same) {
+			// (on a path joined at a terminal: on its new trip, not back on the one it finished)
+			if (track.base) {
+				const q = track.base.snap(rec.x, rec.y)
+				r = { s: q.s + track.baseAt, d: q.d }
+			} else r = track.snap(rec.x, rec.y)
+		}
+		// starting its next trip at the end of the line: drive round onto it instead of being placed afresh
+		if (shape && !same && prev && rec.sDisp !== undefined) {
+			const j = this.turnRound(prev, rec.sDisp, shape, rec.x, rec.y)
+			if (j) [track, r] = j
+		}
 		if (!r || r.d > ON_ROUTE) {
 			// on a detour, pulling out of the garage, or a route we have no shape for: move freely
 			if (!rec.free && rec.shape && rec.sDisp !== undefined) {
@@ -312,27 +357,102 @@ export class Trains {
 			this.placeFree(rec)
 			return
 		}
-		if (!same) {
+		if (track !== shape) {
+			if (rec.shape !== track) {
+				rec.sDisp -= track.offset
+				// (its plan, too, measured along the joined path now)
+				if (rec.segs) for (const g of rec.segs) (g.s0 -= track.offset), (g.s1 -= track.offset)
+				rec.sPrev = rec.sDisp
+				rec.overtake = null
+				rec.shape = track
+			}
+		} else if (!same) {
 			// joining the shape: start from where the vehicle is drawn now, if that is on the shape and behind
 			let s = r.s
-			if (rec.fx !== undefined) {
-				const q = shape.snap(rec.fx, rec.fy, r.s, 600)
+			const drawn = prev && rec.sDisp !== undefined ? prev.at(rec.sDisp) : rec.fx !== undefined && !prev ? [rec.fx, rec.fy] : null
+			if (drawn) {
+				const q = shape.snap(drawn[0], drawn[1], r.s, 600)
 				if (q.d < ON_ROUTE && q.s <= r.s) s = q.s
 			}
+			// (from another shape, somewhere else entirely: it fades across, as any jump does)
+			const was = prev && rec.sDisp !== undefined ? prev.at(rec.sDisp) : rec.fx !== undefined && rec.free ? [rec.fx, rec.fy] : null
+			const to = shape.at(s)
+			if (was && Math.hypot(was[0] - to[0], was[1] - to[1]) > 60) this.replace(rec, s, shape)
 			rec.sDisp = s
+			// (its plan was along the other shape)
+			rec.segs = null
+			rec.trackObs = undefined
 			rec.free = false
 			rec.glide = null
 			rec.glideObs = undefined
 			rec.shape = shape
+			rec.rig = null
+			rec.sPrev = s
+			rec.overtake = null
 		}
 		rec.sObs = r.s
 		if (rec.updated === rec.trackObs) return
-		const T = Math.max(4, Math.min(20, (rec.updated - (rec.trackObs || rec.updated - 10000)) / 1000))
+		const T = Math.max(4, Math.min(30, (rec.updated - (rec.trackObs || rec.updated - 10000)) / 1000))
 		rec.trackObs = rec.updated
-		// turned back, or started the trip again from the top
-		if (r.s < rec.sDisp - 120) rec.sDisp = r.s
-		const now = this.now(), D = Math.max(0, r.s - rec.sDisp)
-		rec.segs = [{ t0: now, t1: now + T * 1000, s0: rec.sDisp, s1: rec.sDisp + D, prof: { D, T, v0: 0, lin: true } }]
+		const standFirst = rec.lastStatus === 'STOPPED_AT'
+		rec.lastStatus = rec.status
+		const P = PARAMS[rec.kind]
+		const now = this.now()
+		let D = r.s - rec.sDisp
+		// turned back, started the trip again from the top, or reported far away after a silence: place it afresh
+		// (held in a queue: as far as update() allows it, HELD_MAX)
+		const held = rec.heldAt !== undefined && performance.now() - rec.heldAt < 5000
+		const tooFar = FLAGS.has('elastic') ? D / P.vmax > ELASTIC_MAX : D > Math.max(held ? HELD_MAX : REPLACE_BEHIND, P.vmax * T * 1.5)
+		// (up to REPLACE_AHEAD behind is the run-on after a late report, or the position wandering: it stands)
+		if (D < -REPLACE_AHEAD || tooFar) {
+			this.replace(rec, r.s)
+			rec.segs = null
+			return
+		}
+		D = Math.max(0, D)
+		// Drive the stretch since the last position in the time between them: briskly, standing for the rest of the
+		// time if it covered little ground, and never faster than an ordinary top speed. Still moving at the end
+		// (judging by its pace), it carries on that way if the next position is late, then draws up and waits.
+		const u = D / T
+		// (and no faster than it can get to in the distance)
+		const v0 = rec.vDisp || 0
+		const v1 = rec.status === 'STOPPED_AT' || u < P.cruise * 0.7 ? 0 : Math.min(P.vmax, u, Math.sqrt(v0 * v0 + 2 * P.a * D))
+		const parts = drive(D, T, { a: P.a, vmax: P.vmax, cruise: P.cruise, v0, v1, standFirst })
+		if (v1 > 0) {
+			// (2 s on, then a firm stop: no more than about 80 m past the report, well inside REPLACE_AHEAD)
+			const db = (v1 * v1) / (3 * P.a)
+			const brake = braking(db, v1, 0)
+			parts.push({ T: 2, D: v1 * 2, prof: profile(v1 * 2, 2, v1, P.a, P.vmax, v1) }, { T: brake.T, D: db, prof: brake })
+		}
+		const segs = []
+		let t = now, s0 = rec.sDisp
+		for (const p of parts) {
+			const s1 = p.stand ? s0 : Math.min(rec.shape.len, s0 + p.D)
+			segs.push(p.stand ? { t0: t, t1: t + p.T * 1000, s0, s1, dwell: true } : { t0: t, t1: t + p.T * 1000, s0, s1, prof: p.prof })
+			t += p.T * 1000
+			s0 = s1
+		}
+		rec.segs = segs
+	}
+	// Place a vehicle afresh at s along its shape: it fades out where it was drawn while it fades in there.
+	// (onto another shape, if given)
+	replace(rec, s, shape = rec.shape) {
+		// (from its route, or from where it was drawn off it)
+		const from = this.position(rec)
+		if (from && rec.alpha > 0.05) {
+			const cars = this.consist(rec)
+			if (cars.length) this.fading.push({ cars, alpha: rec.alpha, rec })
+		}
+		// (listeners: the camera, when it is following this vehicle)
+		if (from && shape) this.onReplace?.(rec, from, shape.at(s))
+		rec.shape = shape
+		rec.sDisp = s
+		rec.vDisp = 0
+		rec.rig = null
+		rec.alpha = 0
+		// (and forget the queue: where it was, and any overtaking)
+		rec.sPrev = s
+		rec.overtake = null
 	}
 	// With no shape to follow, glide in a straight line between reports instead.
 	placeFree(rec) {
@@ -367,6 +487,17 @@ export class Trains {
 		rec.fh = turnToward(rec.fh, rec.hTarget, 1 - Math.exp(-dt * 4))
 	}
 
+	// The way from the end of one trip onto the next (see joinShapes): [joined path, snap of the vehicle's position
+	// onto it], or null if the new trip doesn't start near the old one's end or the vehicle isn't near it.
+	turnRound(prev, s, next, x, y) {
+		if (prev.len - s > 400) return null
+		const j = joinShapes(prev, Math.max(0, s - 30), next)
+		if (!j) return null
+		// (near where it is on its finishing trip first: the next trip may pass close by, the other way)
+		let r = j.snap(x, y, s - j.offset, 600)
+		if (r.d > ON_ROUTE) r = j.snap(x, y)
+		return r.d < ON_ROUTE ? [j, r] : null
+	}
 	// The shape a vehicle's trip follows, or failing that the nearest shape of its route and direction.
 	pickShape(rec) {
 		let shape = this.shapes.get(rec.shapeId)
@@ -389,11 +520,13 @@ export class Trains {
 			rec.shape = null
 			return
 		}
-		const changed = rec.shape !== shape
+		const prev = rec.shape
+		let track = prev && (prev === shape || prev.base === shape) ? prev : shape
+		const changed = prev !== track
 		const hint = !changed && rec.sDisp !== undefined ? rec.sDisp : undefined
-		let r = shape.snap(rec.x, rec.y, hint, 2500)
-		if (r.d > 200) r = shape.snap(rec.x, rec.y)
-		rec.shape = shape
+		let r = track.snap(rec.x, rec.y, hint, 2500)
+		if (r.d > 200) r = track.snap(rec.x, rec.y)
+		rec.shape = track
 		rec.off = r.d > 300
 		// keep a short history for speed estimates
 		rec.obs.push([rec.updated, r.s])
@@ -408,10 +541,15 @@ export class Trains {
 	}
 
 	stopS(shape, stopId, hint) {
+		// (a path joined at a terminal passes the terminal twice: its stops are its new trip's, from where that starts)
+		if (shape.base) {
+			const s = this.stopS(shape.base, stopId, hint === undefined ? undefined : hint - shape.baseAt)
+			return s === undefined ? undefined : s + shape.baseAt
+		}
 		const key = stopId
 		let s = shape.stopS.get(key)
 		if (s === undefined) {
-			const st = this.stops[stopId]
+			const st = this.stops[stopId] || this.busStops.get(stopId)
 			if (!st) return undefined
 			const r = shape.snap(st.x, st.y)
 			s = r.d < 250 ? r.s : null
@@ -419,7 +557,7 @@ export class Trains {
 		}
 		if (s === null) return undefined
 		if (hint !== undefined && s < hint - 400) {
-			const st = this.stops[stopId]
+			const st = this.stops[stopId] || this.busStops.get(stopId)
 			const r = shape.snap(st.x, st.y, hint + 1500, 1600)
 			if (r.d < 250) return r.s
 		}
@@ -516,7 +654,7 @@ export class Trains {
 				}
 				continue
 			}
-			rec.alpha = Math.min(1, rec.alpha + dt * 1.6)
+			rec.alpha = Math.min(1, rec.alpha + dt / FADE)
 			if (rec.free) {
 				this.updateFree(rec, dt)
 				continue
@@ -524,29 +662,260 @@ export class Trains {
 			if (!rec.shape) continue
 			const [target, v] = this.evalPlan(rec, t)
 			const prev = rec.sDisp
-			if (prev === undefined || Math.abs(target - prev) > 500) {
+			if (prev === undefined) {
 				rec.sDisp = target
 				rec.vDisp = v
 				continue
 			}
-			// close the gap to the plan smoothly, never rolling backwards
+			const behind = FLAGS.has('elastic') ? PARAMS[rec.kind].vmax * ELASTIC_MAX : REPLACE_BEHIND
+			// (one held in a queue stays behind the vehicle in front, up to HELD_MAX behind its positions, and for a few
+			// seconds after it is let go, while it pulls away after the one in front)
+			const held = rec.heldAt !== undefined && pnow - rec.heldAt < 5000
+			if (rec.solo ? (target - prev > behind && (!held || target - prev > Math.max(HELD_MAX, behind))) || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
+				this.replace(rec, target)
+				rec.vDisp = v
+				continue
+			}
+			// close the gap to the plan smoothly, never rolling backwards, never faster than its top speed, and (for
+			// a vehicle held up in a queue) pulling away no harder than it can
+			const P = PARAMS[rec.kind]
 			const k = 1 - Math.exp(-dt / 1.6)
 			let next = prev + v * dt + (target - (prev + v * dt)) * k
-			if (next < prev) next = prev
+			next = Math.max(prev, next)
+			// (buses and the trolley: never faster than their top speed; trains catch up with their timetables)
+			if (rec.solo) next = Math.min(next, prev + Math.max(v, P.vmax) * dt)
+			if (rec.solo && P.a) next = Math.min(next, prev + ((rec.vDisp || 0) + P.a * dt) * dt)
 			rec.vDisp = (next - prev) / Math.max(dt, 1e-3)
 			rec.sDisp = Math.min(rec.shape.len, next)
+			rec.sPrev = prev
+			rec.sTarget = target
 		}
+		this.queue(dt)
+		for (const rec of this.vehicles.values()) if (rec.solo && rec.shape && !rec.free && rec.sDisp !== undefined) this.steer(rec)
+		for (const f of this.fading) f.alpha -= dt / FADE
+		this.fading = this.fading.filter((f) => f.alpha > 0)
+	}
+
+	// Queueing and overtaking, among buses (and the trolley) on the streets. A vehicle with another in front of it in
+	// the same lane, going the same way (whatever its route), keeps a gap of GAP metres standing, more with speed;
+	// it is held only by not moving forward, never by backing up. One whose positions have it beyond a vehicle
+	// standing ahead goes round it, on a straight with the lane beside it clear: out a lane to the left over PULL
+	// metres, past, and back in once its tail is CLEAR metres past the other's nose.
+	queue(dt) {
+		const G = 60
+		const grid = new Map()
+		const list = []
+		for (const rec of this.vehicles.values()) {
+			if (!rec.solo || rec.free || !rec.shape || rec.sDisp === undefined || rec.missing >= 3 || rec.off) continue
+			const [x, y, z, h] = rec.shape.at(rec.sDisp)
+			const lat = this.lateral(rec, rec.sDisp)
+			const e = { rec, x: x - Math.sin(h) * lat, y: y + Math.cos(h) * lat, z, h, len: CAR[rec.model].len }
+			list.push(e)
+			const c = Math.floor(e.x / G) * 4096 + Math.floor(e.y / G)
+			if (!grid.has(c)) grid.set(c, [])
+			grid.get(c).push(e)
+		}
+		const near = (e, f) => {
+			const ci = Math.floor(e.x / G), cj = Math.floor(e.y / G)
+			for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const o of grid.get(i * 4096 + j) || []) if (o !== e) f(o)
+		}
+		// the nearest vehicle ahead in A's own lane, and how far A may go behind it
+		// (from: how far back a tail still counts as ahead; A's own centre, or its tail while it is passing)
+		const ahead = (e, A, from = A.sDisp) => {
+			const ux = Math.cos(e.h), uy = Math.sin(e.h)
+			let limit = Infinity, lead = null
+			near(e, (o) => {
+				if (o.rec === A.overtake?.other) return
+				// (one on a bridge or in a tunnel over or under the other's road)
+				if (Math.abs(o.z - e.z) > 3) return
+				let dh = Math.atan2(Math.sin(o.h - e.h), Math.cos(o.h - e.h))
+				if (Math.abs(dh) > 0.6 || (o.x - e.x) * ux + (o.y - e.y) * uy <= from - A.sDisp) return
+				// the other's tail, on our path?
+				const tx = o.x - Math.cos(o.h) * (o.len / 2), ty = o.y - Math.sin(o.h) * (o.len / 2)
+				const r = A.shape.snap(tx, ty, from + 30, 60 + A.sDisp - from)
+				if (r.d > 1.8 || r.s <= from) return
+				const l = r.s - e.len / 2 - (GAP + (A.vDisp || 0) * HEADWAY)
+				if (l < limit) (limit = l), (lead = o)
+			})
+			return { limit, lead }
+		}
+		const hold = (A, limit) => {
+			if (A.sDisp <= limit) return
+			A.heldAt = performance.now()
+			A.sDisp = Math.max(A.sPrev ?? A.sDisp, Math.min(A.sDisp, limit))
+			A.vDisp = (A.sDisp - (A.sPrev ?? A.sDisp)) / Math.max(dt, 1e-3)
+		}
+		for (const e of list) {
+			const A = e.rec
+			const ot = A.overtake
+			if (ot) {
+				const B = ot.other
+				if (ot.back === undefined) {
+					// clear of the one it is passing (or that one has gone)?
+					const bS = B.shape && B.sDisp !== undefined ? A.shape.snap(...B.shape.at(B.sDisp + CAR[B.model].len / 2).slice(0, 2), A.sDisp, 80) : null
+					if (!bS || bS.d > LANE + 2 || A.sDisp - e.len / 2 > bS.s + CLEAR || B.missing >= 3) {
+						// another standing close in front of it, or alongside (its nose not CLEAR behind A's tail, for
+						// the longest bus): pass that one too; otherwise pull back in
+						const { limit, lead } = ahead(e, A, A.sDisp - e.len / 2 - CAR.SL.len - CLEAR)
+						if (lead && limit - A.sDisp < PULL && (lead.rec.vDisp || 0) < 0.5) ot.other = lead.rec
+						else ot.back = Math.max(A.sDisp, ot.s0 + (ot.pull || PULL))
+					}
+				} else {
+					// pulling back in: behind whatever is in the lane ahead
+					hold(A, ahead(e, A).limit)
+					if (A.sDisp > ot.back + PULL) A.overtake = null
+				}
+				continue
+			}
+			const { limit, lead } = ahead(e, A)
+			if (!lead) continue
+			// its positions put it beyond the one standing ahead: overtake, if it can, pulling out sharply enough to be
+			// clear of it by the time it gets there (the trolley keeps to its rails, and waits)
+			const B = lead.rec
+			const room = limit - A.sDisp + GAP
+			if (CAR[A.model].front !== undefined && (B.vDisp || 0) < 0.5 && room >= 4 && A.sTarget > limit + lead.len + e.len + GAP && this.canOvertake(A, e, grid, near)) {
+				A.overtake = { other: B, s0: A.sDisp, pull: Math.min(PULL, room / 0.75) }
+				continue
+			}
+			hold(A, limit)
+		}
+	}
+	// Room to overtake: a straight for the next 60 m, not near the end of the route, and nothing in the lane to the
+	// left from just behind to 50 m ahead.
+	canOvertake(A, e, grid, near) {
+		const sh = A.shape
+		if (A.sDisp + 80 > sh.len) return false
+		const h0 = sh.at(A.sDisp)[3]
+		for (let d = 10; d <= 60; d += 10) {
+			const dh = sh.at(A.sDisp + d)[3] - h0
+			if (Math.abs(Math.atan2(Math.sin(dh), Math.cos(dh))) > 0.12) return false
+		}
+		const lx = -Math.sin(h0) * LANE, ly = Math.cos(h0) * LANE
+		let clear = true
+		near(e, (o) => {
+			if (o.rec === A) return
+			const qx = o.x - (e.x + lx), qy = o.y - (e.y + ly)
+			const along = qx * Math.cos(h0) + qy * Math.sin(h0), across = -qx * Math.sin(h0) + qy * Math.cos(h0)
+			if (along > -15 && along < 50 && Math.abs(across) < 2.2) clear = false
+		})
+		return clear
+	}
+	// How far to the left of its lane a vehicle is at s (overtaking), in metres.
+	lateral(rec, s) {
+		const ot = rec.overtake
+		if (!ot) return 0
+		const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t))
+		const out = ease((s - ot.s0) / (ot.pull || PULL))
+		return LANE * (ot.back === undefined ? out : Math.min(out, 1 - ease((s - ot.back) / PULL)))
+	}
+
+	// Buses are steered, not bent along their route: the front axle follows the lane, and the rear axle is dragged
+	// after it, so the nose swings wide in a turn and the tail cuts in. A 60 ft bus's trailer hangs from the joint
+	// behind its middle axle and is dragged after it on its own axle, folding at most 48 degrees.
+	steer(rec) {
+		const spec = CAR[rec.model]
+		if (spec.front === undefined) return
+		const sh = rec.shape
+		const artic = rec.model === 'SL'
+		const sF = rec.sDisp + (artic ? spec.joint + spec.front : spec.front)
+		const wb = spec.front - (artic ? spec.middle : spec.rear)
+		const F = sh.at(sF)
+		const lat = this.lateral(rec, sF)
+		if (lat) (F[0] -= Math.sin(F[3]) * lat), (F[1] += Math.cos(F[3]) * lat)
+		const drag = (p, a, L) => {
+			const dx = a[0] - p[0], dy = a[1] - p[1], d = Math.hypot(dx, dy) || 1
+			return [a[0] - (dx / d) * L, a[1] - (dy / d) * L]
+		}
+		let g = rec.rig
+		if (g) {
+			// moved somewhere new rather than driven there (a jump of more than a car length in a frame), or now a
+			// 60 ft bus with a rig made for a 40 ft one (a new trip on another route): start again
+			if ((g.F && Math.hypot(F[0] - g.F[0], F[1] - g.F[1]) > 15) || (artic && !g.R)) g = null
+			else g.M = drag(g.M, F, wb)
+		}
+		if (!g) {
+			const M = sh.at(sF - wb)
+			g = rec.rig = { M: [M[0], M[1]] }
+			if (artic) {
+				const R = sh.at(sF - wb - spec.middle + spec.rear)
+				g.R = [R[0], R[1]]
+			}
+		}
+		g.F = [F[0], F[1]]
+		g.h1 = Math.atan2(F[1] - g.M[1], F[0] - g.M[0])
+		const ux = Math.cos(g.h1), uy = Math.sin(g.h1)
+		if (!artic) {
+			g.c = [g.M[0] - ux * spec.rear, g.M[1] - uy * spec.rear]
+			return
+		}
+		g.J = [g.M[0] - ux * spec.middle, g.M[1] - uy * spec.middle]
+		g.R = drag(g.R, g.J, -spec.rear)
+		let h2 = Math.atan2(g.J[1] - g.R[1], g.J[0] - g.R[0])
+		let fold = Math.atan2(Math.sin(h2 - g.h1), Math.cos(h2 - g.h1))
+		const MAX = (48 * Math.PI) / 180
+		if (Math.abs(fold) > MAX) {
+			h2 = g.h1 + Math.sign(fold) * MAX
+			g.R = [g.J[0] - Math.cos(h2) * -spec.rear, g.J[1] - Math.sin(h2) * -spec.rear]
+		}
+		g.h2 = h2
 	}
 
 	// Cars of one train: [{model, x, y, z, heading, pitch, lead, tail}]
 	consist(rec) {
-		if (rec.free) return rec.fx === undefined ? [] : [{ model: rec.model, x: rec.fx, y: rec.fy, z: 0, h: rec.fh, ht: rec.fh, pitch: 0, lead: true, tail: false, len: CAR[rec.model].len }]
+		if (rec.free) {
+			if (rec.fx === undefined) return []
+			const car = { x: rec.fx, y: rec.fy, z: 0, h: rec.fh, ht: rec.fh, pitch: 0, tail: false }
+			if (rec.model === 'Mattapan')
+				return [
+					{ ...car, model: 'Mattapan', lead: true, len: CAR.Mattapan.len },
+					{ ...car, model: 'pole', lead: false, len: POLE.reach, noShadow: true, width: this.meshes.Mattapan.model.width },
+				]
+			if (rec.model !== 'SL') return [{ ...car, model: rec.model, lead: true, len: CAR[rec.model].len }]
+			const j = CAR.SL.joint, jx = rec.fx + Math.cos(rec.fh) * j, jy = rec.fy + Math.sin(rec.fh) * j
+			return [
+				{ ...car, x: jx, y: jy, model: 'SLf', lead: true, len: this.meshes.SLf.model.length, sec: 1 },
+				{ ...car, x: jx, y: jy, model: 'SLr', lead: false, len: this.meshes.SLr.model.length, sec: -1 },
+			]
+		}
 		const sh = rec.shape
 		if (rec.solo) {
 			if (!sh || rec.sDisp === undefined) return []
-			const len = CAR[rec.model].len
-			const [x, y, z, h, pitch] = sh.pose(rec.sDisp, len)
-			return [{ model: rec.model, x, y, z, h, ht: h, pitch, lead: true, tail: false, len, tracked: true }]
+			const spec = CAR[rec.model]
+			const [x, y, z, h, pitch] = sh.pose(rec.sDisp, spec.len)
+			const g = rec.rig
+			if (rec.model === 'SL' && g?.J) {
+				const fl = this.meshes.SLf.model.length, rl = this.meshes.SLr.model.length
+				return [
+					{ model: 'SLf', x: g.J[0], y: g.J[1], z, h: g.h1, ht: g.h1, pitch, lead: true, tail: false, len: fl, sec: 1, tracked: true },
+					{ model: 'SLr', x: g.J[0], y: g.J[1], z, h: g.h2, ht: g.h2, pitch, lead: false, tail: false, len: rl, sec: -1, tracked: true },
+				]
+			}
+			if (rec.model === 'SL') {
+				// (not steered yet: both halves straight along the route, hung from the joint)
+				const [jx, jy] = sh.at(rec.sDisp + spec.joint)
+				const fl = this.meshes.SLf.model.length, rl = this.meshes.SLr.model.length
+				return [
+					{ model: 'SLf', x: jx, y: jy, z, h, ht: h, pitch, lead: true, tail: false, len: fl, sec: 1, tracked: true },
+					{ model: 'SLr', x: jx, y: jy, z, h, ht: h, pitch, lead: false, tail: false, len: rl, sec: -1, tracked: true },
+				]
+			}
+			if (rec.model === 'Bus' && g?.c) return [{ model: 'Bus', x: g.c[0], y: g.c[1], z, h: g.h1, ht: g.h1, pitch, lead: true, tail: false, len: spec.len, tracked: true }]
+			// (the trolley: a rigid chord between its trucks)
+			const [tx, ty, , th] = TRUCKS[rec.model] ? sh.pose(rec.sDisp, spec.len * TRUCKS[rec.model]) : [x, y, z, h]
+			const cars = [{ model: rec.model, x: tx, y: ty, z, h: th, ht: th, pitch, lead: true, tail: false, len: spec.len, tracked: true }]
+			if (rec.model === 'Mattapan') {
+				// its pole pivots on the roof and keeps its shoe on the wire over the track behind, so it swings out
+				// across the curves
+				let [wx, wy] = sh.at(rec.sDisp - POLE.reach)
+				const d = Math.hypot(tx - wx, ty - wy)
+				if (d > 0.5) {
+					const k = POLE.reach / d
+					;(wx = tx - (tx - wx) * k), (wy = ty - (ty - wy) * k)
+				}
+				const ph = d > 0.5 ? Math.atan2(ty - wy, tx - wx) : th
+				cars.push({ model: 'pole', x: tx, y: ty, z, h: ph, ht: th, pitch, lead: false, tail: false, len: POLE.reach, noShadow: true, tracked: true, width: this.meshes.Mattapan.model.width })
+			}
+			return cars
 		}
 		if (!sh) return []
 		const kind = rec.kind
@@ -568,11 +937,28 @@ export class Trains {
 				len = spec.len
 			}
 			const c = s - len / 2
-			const [x, y, z, h, pitch] = sh.pose(c, len)
 			// lead car faces forward; the last car of a rapid transit train faces back (cab ends)
 			const flip = kind !== 'CR' && i === n - 1 && n > 1
 			const flipLoco = kind === 'CR' && model === 'loco' && !outbound
-			cars.push({ model, x, y, z, ht: h, tracked: true, h: flip || flipLoco ? h + Math.PI : h, pitch: flip || flipLoco ? -pitch : pitch, lead: i === 0, tail: i === n - 1, len })
+			if (spec.artic) {
+				// an articulated car: two sections, each a rigid chord between its end truck and the middle truck
+				const a = len * 0.32
+				const [jx, jy, z] = sh.at(c)
+				const [, , , hF, pF] = sh.pose(c + a / 2, a)
+				const [, , , hR, pR] = sh.pose(c - a / 2, a)
+				const common = { x: jx, y: jy, z, tracked: true, len: len / 2 }
+				if (!flip) {
+					cars.push({ ...common, model: kind + 'F', h: hF, ht: hF, pitch: pF, sec: 1, lead: i === 0, tail: false })
+					cars.push({ ...common, model: kind + 'R', h: hR, ht: hR, pitch: pR, sec: -1, lead: false, tail: i === n - 1 })
+				} else {
+					cars.push({ ...common, model: kind + 'R', h: hF + Math.PI, ht: hF, pitch: -pF, sec: -1, lead: false, tail: false })
+					cars.push({ ...common, model: kind + 'F', h: hR + Math.PI, ht: hR, pitch: -pR, sec: 1, lead: false, tail: true })
+				}
+			} else {
+				// a rigid chord between its two trucks
+				const [x, y, z, h, pitch] = sh.pose(c, len * (TRUCKS[model] || 0.64))
+				cars.push({ model, x, y, z, ht: h, tracked: true, h: flip || flipLoco ? h + Math.PI : h, pitch: flip || flipLoco ? -pitch : pitch, lead: i === 0, tail: i === n - 1, len })
+			}
 			s -= len + spec.gap
 		}
 		return cars
@@ -682,7 +1068,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		this.glowProg = program(gl, GVS, GFS, 'trainGlow')
 		// meshes
 		this.meshes = {}
-		const add = (key, m) => {
+		const add = (key, m, line = key) => {
 			const vao = gl.createVertexArray()
 			gl.bindVertexArray(vao)
 			buffer(gl, m.v)
@@ -706,19 +1092,24 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			gl.vertexAttribPointer(a.iMisc, 4, gl.FLOAT, false, 32, 16)
 			gl.vertexAttribDivisor(a.iMisc, 1)
 			gl.bindVertexArray(null)
-			this.meshes[key] = { vao, ib, n: m.i.length, model: m, line: hex(this.colors[key] || this.colors.CR), data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0 }
+			this.meshes[key] = { vao, ib, n: m.i.length, model: m, line: hex(this.colors[line] || this.colors.CR), data: new Float32Array(32 * 8), count: 0, gdata: new Float32Array(16 * 8), gcount: 0, hdata: new Float32Array(8 * 8), hcount: 0 }
 		}
 		this.colors = ROUTE_COLORS
 		add('Red', transitCar('Red', this.colors.Red))
 		add('Orange', transitCar('Orange', this.colors.Orange))
 		add('Blue', transitCar('Blue', this.colors.Blue))
-		add('Green', transitCar('Green', this.colors.Green))
+		const green = transitCar('Green', this.colors.Green)
+		add('GreenF', section(green, 0, 1), 'Green')
+		add('GreenR', section(green, 0, -1), 'Green')
 		add('coach', coach(this.colors.CR))
 		add('cab', cabCar(this.colors.CR))
 		add('loco', locomotive(this.colors.CR))
 		add('Bus', bus(this.colors.Bus))
-		add('SL', bus(this.colors.SL, CAR.SL.len, true))
-		add('Mattapan', pcc())
+		const sl = bus(this.colors.SL, CAR.SL.len, true)
+		add('SLf', section(sl, CAR.SL.joint, 1), 'SL')
+		add('SLr', section(sl, CAR.SL.joint, -1), 'SL')
+		add('Mattapan', pcc(false))
+		add('pole', trolleyPole(), 'Mattapan')
 		// shadow quads and glows
 		this.sVao = gl.createVertexArray()
 		gl.bindVertexArray(this.sVao)
@@ -761,7 +1152,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 		const minPx = 9 // a car is at least this many CSS px long
 		const exag = Math.max(1, Math.min(9, minPx / (21 * view.scale)))
 		this.exag = exag
-		for (const m of Object.values(this.meshes)) m.count = m.gcount = 0
+		for (const m of Object.values(this.meshes)) m.count = m.gcount = m.hcount = 0
 		let ns = 0, ng = 0
 		const screen = []
 		const ghosts = []
@@ -775,11 +1166,17 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 			arr.set(vals, n * stride)
 			return arr
 		}
+		// live vehicles, then the copies fading out where vehicles were before being placed afresh
+		const items = []
 		for (const rec of this.vehicles.values()) {
 			if ((!rec.shape && !rec.free) || rec.alpha <= 0 || rec.off) continue
 			const cars = this.consist(rec)
-			if (!cars.length) continue
-			const sel = this.selected === rec.id ? 1 : 0
+			if (cars.length) items.push({ rec, cars, alpha: rec.alpha, live: true })
+		}
+		for (const f of this.fading) if (!f.rec.off) items.push({ rec: f.rec, cars: f.cars, alpha: f.alpha, live: false })
+		for (const { rec, cars, alpha, live } of items) {
+			// (a fading copy left behind is not the selected one)
+			const sel = live && this.selected === rec.id ? 1 : 0
 			let any = false
 			let gap = 0
 			for (const c of cars) {
@@ -796,7 +1193,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				let x = c.x, y = c.y
 				if (exag > 1) {
 					const lead = cars[0]
-					const side = c.tracked ? (m.model.width / 2 + 0.3) * (exag - 1) : 0
+					const side = c.tracked ? ((c.width ?? m.model.width) / 2 + 0.3) * (exag - 1) : 0
 					x = lead.x + (c.x - lead.x) * exag + Math.sin(c.ht) * side
 					y = lead.y + (c.y - lead.y) * exag - Math.cos(c.ht) * side
 				}
@@ -804,15 +1201,23 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				c.dy = y
 				const z = c.z
 				if (z > -7) {
-					m.data = push(m.data, m.count, 8, [x - refX, y - refY, z, c.h, c.pitch, rec.alpha, sel, 0])
+					m.data = push(m.data, m.count, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha, sel, 0])
 					m.count++
 				}
+				// the selected vehicle shows faintly through whatever hides it (drawn only where something is in front)
+				if (sel && live && !ghost) {
+					m.hdata = push(m.hdata, m.hcount, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha * 0.45, sel, 1])
+					m.hcount++
+				}
 				if (ghost) {
-					m.gdata = push(m.gdata, m.gcount, 8, [x - refX, y - refY, z, c.h, c.pitch, rec.alpha * Math.min(1, (-c.z - 1.5) / 3), sel, 1])
+					m.gdata = push(m.gdata, m.gcount, 8, [x - refX, y - refY, z, c.h, c.pitch, alpha * Math.min(1, (-c.z - 1.5) / 3), sel, 1])
 					m.gcount++
 				}
-				if (!ghost) {
-					this.sData = push(this.sData, ns, 8, [x - refX, y - refY, z, c.h, c.len * exag, (m.model.width + 0.1) * exag, Math.min(3.6, m.model.height) * exag, rec.alpha])
+				if (!ghost && !c.noShadow) {
+					// (a section of an articulated vehicle is placed at its joint: its shadow lies to one side of it)
+					const off = c.sec ? (c.sec * c.len * exag) / 2 : 0
+					const shx = x + Math.cos(c.h) * off, shy = y + Math.sin(c.h) * off
+					this.sData = push(this.sData, ns, 8, [shx - refX, shy - refY, z, c.h, c.len * exag, (m.model.width + 0.1) * exag, Math.min(3.6, m.model.height) * exag, alpha])
 					ns++
 				}
 				if (c.lead || c.tail) {
@@ -823,7 +1228,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 						const lx = mdl.lights.x * exag, ly = mdl.lights.y * exag
 						const isFront = c.lead
 						const col = isFront ? [1, 0.93, 0.75] : [1, 0.18, 0.12]
-						const a = (isFront ? 0.9 : 0.75) * Math.max(night, 0.0) * rec.alpha * (ghost ? 0.3 : 1)
+						const a = (isFront ? 0.9 : 0.75) * Math.max(night, 0.0) * alpha * (ghost ? 0.3 : 1)
 						if (a > 0.01)
 							for (const side of [1, -1]) {
 								const px = x + ch * lx - sh2 * ly * side, py = y + sh2 * lx + ch * ly * side
@@ -833,7 +1238,7 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 					}
 				}
 			}
-			if (any) {
+			if (any && live) {
 				// where the train was drawn (cars culled off screen keep their true position: near enough)
 				const lead = cars[0], last = cars[cars.length - 1]
 				const [sx, sy] = view.worldToScreen(lead.dx ?? lead.x, lead.dy ?? lead.y, Math.max(lead.z, 0))
@@ -889,9 +1294,16 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0, n)
 			}
 		}
-		// solid cars, depth-tested against the map (so buildings and the ground hide them)
 		gl.enable(gl.BLEND)
 		gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+		// the selected vehicle where buildings or trees hide it: only where the map's depth is nearer. Drawn before
+		// the solid cars, so where nothing hides it the solid car covers it (its own inner parts don't show through).
+		gl.depthFunc(gl.GREATER)
+		gl.depthMask(false)
+		drawSet('hdata', 'hcount')
+		gl.depthFunc(gl.LEQUAL)
+		gl.depthMask(true)
+		// solid cars, depth-tested against the map (so buildings and the ground hide them)
 		drawSet('data', 'count')
 		// x-ray for trains in tunnels
 		gl.disable(gl.CULL_FACE)

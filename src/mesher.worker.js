@@ -1,19 +1,26 @@
 // Builds GPU-ready geometry for one map block. Runs in a worker so meshing never stalls a frame.
 import earcut from 'earcut'
 import { LINE_CLASSES, LINE_STYLE, LINE_MARKING, JUNCTION_ROADS } from './config.js'
+import { signedArea, minRect, roofModel, roofPieces, wallTop, roofHeight, onion, onionBase, coverage, inRings, centroid } from './roofs.js'
+import { decode } from './detail.js'
 
 const Q = 0.25 // metres per stored unit
 const BRIDGE = 1, ONEWAY = 8 // line flags (stage2.py): one-way lines run the way their traffic does
 
 const hexb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
 const pal = (list) => list.map(hexb)
-const BRICK = pal(['#ad5f47', '#9a5442', '#b8705a', '#a2644f', '#8f4f3f'])
-const CLAP = pal(['#ece5d3', '#d5dde1', '#e5d5b9', '#cbd6c4', '#f1ebdd', '#dcd2c6', '#c9d2d9', '#e8ddcf'])
-const STONE = pal(['#ddd5c6', '#d1cabc', '#e6e0d4', '#c8c3ba', '#ebe6dc'])
+const BRICK = pal(['#ad5f47', '#9a5442', '#b8705a', '#a2644f', '#8f4f3f', '#b4654b', '#a35a48'])
+// Back Bay and South End brownstone
+const BROWN = pal(['#8c604b', '#7f5746', '#966a52', '#a07560'])
+// painted wooden houses: triple-deckers and their neighbours
+const CLAP = pal(['#ece5d3', '#c9d4da', '#e8d6aa', '#c5d1b8', '#f1ebdd', '#dcc3b0', '#b9c6d3', '#e8ddcf', '#d8cfa9', '#cfd8d0'])
+// limestone, render and concrete, warm rather than grey
+const STONE = pal(['#e2d6c0', '#d6c8ad', '#ebdfcb', '#cdbfa6', '#e6d3bd', '#d9cdb8', '#c7bba7', '#efe7d8'])
 const GLASS = pal(['#9db3c4', '#a9bccb', '#8ea5b8', '#b4c2cc', '#90a8b5'])
 const WARE = pal(['#d9d5cc', '#cdc7bb', '#d3cfc6', '#c5c3be'])
-const ROOF_FLAT = pal(['#e8e5de', '#dedbd4', '#d4d2cd', '#cbcdcd', '#e2ddd2', '#c7c9cb'])
+const ROOF_FLAT = pal(['#d5d1c8', '#cbc8c1', '#c1bfba', '#d8d0c2', '#bab9b5', '#cdc5b6', '#b1b0ad'])
 const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '#77706a', '#8a8e93'])
+// (street-light poles are material 7: painted metal, none of the stone walls' shading)
 const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9'), POLE = hexb('#4a4f56')
 const PLATFORM = hexb('#d7d3cb')
 
@@ -101,47 +108,6 @@ class MeshBuilder {
 	}
 }
 
-function signedArea(r) {
-	let a = 0
-	for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1])
-	return a / 2
-}
-
-// Minimum-area bounding rectangle via the convex hull's edge directions.
-function hull(pts) {
-	const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1])
-	const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-	const lo = [], up = []
-	for (const q of p) {
-		while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop()
-		lo.push(q)
-	}
-	for (let i = p.length - 1; i >= 0; i--) {
-		const q = p[i]
-		while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop()
-		up.push(q)
-	}
-	return lo.slice(0, -1).concat(up.slice(0, -1))
-}
-function minRect(pts) {
-	const h = hull(pts)
-	let best
-	for (let i = 0; i < h.length; i++) {
-		const [x0, y0] = h[i], [x1, y1] = h[(i + 1) % h.length]
-		const L = Math.hypot(x1 - x0, y1 - y0)
-		if (L < 1e-6) continue
-		const ux = (x1 - x0) / L, uy = (y1 - y0) / L
-		let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity
-		for (const [x, y] of h) {
-			const a = x * ux + y * uy, b = -x * uy + y * ux
-			a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b)
-		}
-		const area = (a1 - a0) * (b1 - b0)
-		if (!best || area < best.area) best = { area, ux, uy, a0, a1, b0, b1 }
-	}
-	return best
-}
-
 function hash(n) {
 	n = (n ^ 61) ^ (n >>> 16)
 	n = n + (n << 3)
@@ -151,6 +117,14 @@ function hash(n) {
 	return (n >>> 0) / 4294967295
 }
 
+// Row houses: a block of three to six storeys, long and no deeper than a house and its yard.
+function row(outer, rings, area, h) {
+	if (h < 8 || h > 24 || area < 500 || rings.length > 1) return false
+	const r = minRect(outer)
+	if (!r) return false
+	const la = r.a1 - r.a0, lb = r.b1 - r.b0
+	return Math.min(la, lb) < 32 && Math.max(la, lb) > 2.2 * Math.min(la, lb) && area / r.area > 0.6
+}
 function building(mb, rings, h, mh, synth, r, lod, seed) {
 	const outer = rings[0]
 	const area = Math.abs(signedArea(outer))
@@ -161,8 +135,13 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 		const glass = hash(seed + 3) < 0.65
 		wall = glass ? pick(GLASS, 2) : pick(STONE, 2)
 		wallMat = glass ? 2 : 1
+	} else if (row(outer, rings, area, h)) {
+		// a terrace of row houses mapped as one block (Back Bay, the South End, Beacon Hill): brick or brownstone,
+		// each house its own shade (the shader varies it every few metres along the wall)
+		wall = hash(seed + 6) < 0.45 ? pick(BROWN, 2) : pick(BRICK, 2)
+		wallMat = 5
 	} else if (area > 2500 && h < 22) wall = pick(WARE, 2)
-	else if (h > 7 && h < 26 && hash(seed + 5) < (synth ? 0.32 : 0.45)) wall = pick(BRICK, 2)
+	else if (h > 7 && h < 26 && hash(seed + 5) < (synth ? 0.4 : 0.55)) wall = area < 600 && hash(seed + 6) < 0.4 ? pick(BROWN, 2) : pick(BRICK, 2)
 	else if (synth && area < 320) wall = pick(CLAP, 2)
 	else wall = pick(STONE, 2)
 	const a = Math.floor(r * 255)
@@ -265,6 +244,8 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 		if (cr >= 0) mb.tri(base + p, base + q, base + s)
 		else mb.tri(base + p, base + s, base + q)
 	}
+	// a parapet round the roof, capped with a lighter cornice: the roof's edge reads from any angle
+	if (lod > 0 && h > 5 && area > 40) parapet(mb, rings, h, h > 30 ? 1.0 : 0.7, wallMat === 2 ? hexb('#c9ccd0') : mix(wall, CORNICE, 0.5), roof, a)
 	// rooftop plant on big flat roofs
 	if (lod > 0 && area > 350 && h > 6) {
 		const n = Math.min(5, 1 + Math.floor(area / 900))
@@ -280,6 +261,205 @@ function building(mb, rings, h, mh, synth, r, lod, seed) {
 			placed++
 		}
 	}
+}
+const CORNICE = hexb('#efe8dc')
+const mix = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t))
+// A low wall round the edge of a flat roof at height h: outside face, top and inside face, `lip` metres high.
+function parapet(mb, rings, h, lip, col, roof, a) {
+	const inner = mix(roof, [0, 0, 0], 0.12)
+	const d = 0.35
+	for (const ring of rings) {
+		const n = ring.length
+		if (n < 3) continue
+		// the outward normal of each edge, and each corner moved d inwards (mitred, within limits)
+		const N = []
+		for (let k = 0; k < n; k++) {
+			const [x0, y0] = ring[k], [x1, y1] = ring[(k + 1) % n]
+			const L = Math.hypot(x1 - x0, y1 - y0) || 1
+			N.push([(y1 - y0) / L, -(x1 - x0) / L, L])
+		}
+		const I = ring.map(([x, y], k) => {
+			const a1 = N[(k + n - 1) % n], a2 = N[k]
+			const mx = a1[0] + a2[0], my = a1[1] + a2[1], dot = 1 + a1[0] * a2[0] + a1[1] * a2[1]
+			const f = dot > 0.25 ? d / dot : d / 0.25
+			return [x - mx * f, y - my * f]
+		})
+		mb.grow(n * 12, n * 18)
+		const z1 = h + lip
+		for (let k = 0; k < n; k++) {
+			const [nx, ny, L] = N[k]
+			if (L < 0.05) continue
+			const [x0, y0] = ring[k], [x1, y1] = ring[(k + 1) % n], [i0x, i0y] = I[k], [i1x, i1y] = I[(k + 1) % n]
+			// outside: carries on up from the wall
+			mb.quad(mb.v(x0, y0, h, nx, ny, 0, 0, col, a, 0, h), mb.v(x1, y1, h, nx, ny, 0, 0, col, a, L, h), mb.v(x1, y1, z1, nx, ny, 0, 0, col, a, L, z1), mb.v(x0, y0, z1, nx, ny, 0, 0, col, a, 0, z1))
+			// top
+			mb.quad(mb.v(x0, y0, z1, 0, 0, 1, 0, col, a, x0, y0), mb.v(x1, y1, z1, 0, 0, 1, 0, col, a, x1, y1), mb.v(i1x, i1y, z1, 0, 0, 1, 0, col, a, i1x, i1y), mb.v(i0x, i0y, z1, 0, 0, 1, 0, col, a, i0x, i0y))
+			// inside, facing the roof
+			mb.quad(mb.v(i1x, i1y, h, -nx, -ny, 0, 0, inner, a, 0, h), mb.v(i0x, i0y, h, -nx, -ny, 0, 0, inner, a, L, h), mb.v(i0x, i0y, z1, -nx, -ny, 0, 0, inner, a, L, z1), mb.v(i1x, i1y, z1, -nx, -ny, 0, 0, inner, a, 0, z1))
+		}
+	}
+}
+// ---- detailed buildings: OpenStreetMap building parts and roof shapes (tools/data/buildings_detail.mjs) ----
+// Which plain buildings the detailed ones replace (most of their footprint covered), and a height for each
+// detailed one: its own, or else that of the plain building it stands in.
+function detailPlan(blk) {
+	if (blk.plan) return blk.plan
+	const D = blk.detail, G = 25, grid = new Map()
+	const cellKey = (i, j) => (i + 64) * 4096 + j + 64
+	const boxes = D.map((f) => bbox(f.rings[0]))
+	boxes.forEach((b, k) => {
+		for (let i = Math.floor(b[0] / G); i <= Math.floor(b[2] / G); i++)
+			for (let j = Math.floor(b[1] / G); j <= Math.floor(b[3] / G); j++) {
+				const c = cellKey(i, j)
+				if (!grid.has(c)) grid.set(c, [])
+				grid.get(c).push(k)
+			}
+	})
+	// (only by what stands on the ground: parts that start higher up leave the plain building under them)
+	const covered = (x, y) =>
+		(grid.get(cellKey(Math.floor(x / G), Math.floor(y / G))) || []).some((k) => {
+			if (D[k].mh > 1) return false
+			// (an outline from a neighbouring block with no height of its own takes its height from the plain
+			// building in its own block: this block's plain building, which it can't see, stays)
+			if (D[k].cover && !(D[k].h > 0)) return false
+			const b = boxes[k]
+			return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, D[k].rings)
+		})
+	const hidden = new Set(), plain = []
+	blk.blds.forEach((b, i) => {
+		const rings = b.rings.map((a) => {
+			const ring = []
+			for (let k = 0; k < a.length; k += 2) ring.push([a[k], a[k + 1]])
+			return ring
+		})
+		if (!rings[0] || rings[0].length < 3) return
+		const bb = bbox(rings[0])
+		let near = false
+		for (let i = Math.floor(bb[0] / G); i <= Math.floor(bb[2] / G) && !near; i++)
+			for (let j = Math.floor(bb[1] / G); j <= Math.floor(bb[3] / G) && !near; j++) near = grid.has(cellKey(i, j))
+		if (!near) return
+		plain.push([rings, bb, b.h])
+		if (coverage(rings, covered) >= 0.5) hidden.add(i)
+	})
+	const heights = D.map((f) => {
+		if (f.h > 0) return f.h
+		const [x, y] = centroid(f.rings[0])
+		for (const [rings, b, h] of plain) if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, rings)) return Math.max(h, f.mh + 3)
+		return f.mh + 10
+	})
+	return (blk.plan = { hidden, heights })
+}
+
+const WALL_BY_MAT = [null, BRICK, STONE, GLASS, CLAP, [hexb('#c9c3b8')], [hexb('#a7adb2')], STONE, BROWN]
+const ROOF_BY_MAT = [null, '#a5553a', '#5a5f66', '#8d9396', '#6fa58c', '#9db3c4', '#d4a93a', '#5e5e60', '#bdb8ae'].map((c) => c && hexb(c))
+// One detailed building or part, from its base (min_height) to the top of its roof. Returns the top.
+function detailed(mb, f, h, seed) {
+	const rings = f.rings, outer = rings[0]
+	const area = signedArea(outer)
+	if (area < 0.5) return h
+	const pick = (list, k) => list[Math.floor(hash(seed * 7 + k) * list.length) % list.length]
+	const mh = Math.min(f.mh, h - 0.3)
+	// a pitched roof over a courtyard is beyond this; such buildings get a flat one
+	let shape = rings.length > 1 ? 0 : f.shape
+	const model = shape && shape !== 5 ? roofModel(outer, shape, f.dir, f.across) : null
+	if (!model && shape !== 5) shape = 0
+	let H = 0, eave = h
+	if (shape) {
+		// heights counted in storeys stop at the eaves, and the roof goes on top
+		H = f.roofH || roofHeight(shape, model, f.levelsOnly ? h + (h - mh) : h, mh, outer, f.isPart)
+		if (!f.levelsOnly) {
+			H = Math.min(H, h - mh)
+			eave = h - H
+		}
+	}
+	const top = eave + H
+	// colours: the map's own, else by material, else as the plain buildings are coloured
+	let wall = f.wall, wallMat = f.wallMat === 3 ? 2 : 1
+	if (!wall && WALL_BY_MAT[f.wallMat]) wall = pick(WALL_BY_MAT[f.wallMat], 2)
+	if (!wall) {
+		// curtain walls for big towers only: a church tower among them is stone
+		if (top > 45 && area > 600 && hash(seed + 3) < 0.65) (wall = pick(GLASS, 2)), (wallMat = 2)
+		else wall = hash(seed + 5) < 0.5 ? pick(BRICK, 2) : pick(STONE, 2)
+	}
+	// no rows of windows on churches, or on small pieces: turrets, drums, chimneys
+	if (f.plain || area < 30 || eave - mh < 2) wallMat = 0
+	const roof = f.roof || ROOF_BY_MAT[f.roofMat] || (shape ? pick(ROOF_PITCH, 4) : pick(ROOF_FLAT, 1))
+	const roofMat = shape ? 4 : 0
+	const a = Math.floor(hash(seed + 9) * 255)
+
+	// walls, their tops following the roof
+	for (let ri = 0; ri < rings.length; ri++) {
+		const ring = rings[ri]
+		const n = ring.length
+		let per = 0
+		for (let k = 0; k < n; k++) {
+			const p0 = ring[k], p1 = ring[(k + 1) % n]
+			const dx = p1[0] - p0[0], dy = p1[1] - p0[1], L = Math.hypot(dx, dy)
+			if (L < 0.05) continue
+			const nx = dy / L, ny = -dx / L
+			const tops = model && ri === 0 ? wallTop(model, p0, p1) : [[0, 0], [1, 0]]
+			mb.grow(tops.length * 4, tops.length * 6)
+			for (let s = 0; s < tops.length - 1; s++) {
+				const [t0, f0] = tops[s], [t1, f1] = tops[s + 1]
+				const z0 = eave + H * f0, z1 = eave + H * f1
+				if (z0 - mh < 0.02 && z1 - mh < 0.02) continue
+				const x0 = p0[0] + dx * t0, y0 = p0[1] + dy * t0, x1 = p0[0] + dx * t1, y1 = p0[1] + dy * t1
+				const u0 = per + L * t0, u1 = per + L * t1
+				mb.quad(
+					mb.v(x0, y0, mh, nx, ny, 0, wallMat, wall, a, u0, mh),
+					mb.v(x1, y1, mh, nx, ny, 0, wallMat, wall, a, u1, mh),
+					mb.v(x1, y1, z1, nx, ny, 0, wallMat, wall, a, u1, z1),
+					mb.v(x0, y0, z0, nx, ny, 0, wallMat, wall, a, u0, z0),
+				)
+			}
+			per += L
+		}
+	}
+	// the roof
+	if (shape === 5) {
+		flatTop(mb, rings, eave, roofMat, roof, a)
+		const o = onion(outer, eave, H)
+		mb.grow(o.verts.length, o.tris.length * 3)
+		const base = mb.n
+		for (const [x, y, z, nx, ny, nz] of o.verts) mb.v(x, y, z, nx, ny, nz, 4, roof, a, x, y)
+		for (const [p, q, r] of o.tris) mb.tri(base + p, base + q, base + r)
+	} else if (model) {
+		for (const piece of roofPieces(model, outer)) {
+			const [nx, ny, nz] = norm([-H * piece.gx, -H * piece.gy, 1])
+			const flat = []
+			for (const [x, y] of piece.pts) flat.push(x, y)
+			const tris = earcut(flat)
+			mb.grow(piece.pts.length, tris.length)
+			const base = mb.n
+			for (const [x, y, fz] of piece.pts) mb.v(x, y, eave + H * fz, nx, ny, nz, roofMat, roof, a, x, y)
+			emitTris(mb, base, flat, tris)
+		}
+	} else {
+		flatTop(mb, rings, h, roofMat, roof, a)
+		if (!f.isPart && h > 5 && area > 40) parapet(mb, rings, h, h > 30 ? 1.0 : 0.7, wallMat === 2 ? hexb('#c9ccd0') : mix(wall, CORNICE, 0.5), roof, a)
+	}
+	return top
+}
+// Triangles from earcut, wound counter-clockwise seen from above.
+function emitTris(mb, base, flat, tris) {
+	for (let i = 0; i < tris.length; i += 3) {
+		const p = tris[i], q = tris[i + 1], s = tris[i + 2]
+		const cr = (flat[q * 2] - flat[p * 2]) * (flat[s * 2 + 1] - flat[p * 2 + 1]) - (flat[q * 2 + 1] - flat[p * 2 + 1]) * (flat[s * 2] - flat[p * 2])
+		if (cr >= 0) mb.tri(base + p, base + q, base + s)
+		else mb.tri(base + p, base + s, base + q)
+	}
+}
+function flatTop(mb, rings, z, mat, col, a) {
+	const flat = [], holes = []
+	for (let i = 0; i < rings.length; i++) {
+		if (i) holes.push(flat.length / 2)
+		for (const [x, y] of rings[i]) flat.push(x, y)
+	}
+	const tris = earcut(flat, holes.length ? holes : undefined)
+	mb.grow(flat.length / 2, tris.length)
+	const base = mb.n
+	for (let i = 0; i < flat.length; i += 2) mb.v(flat[i], flat[i + 1], z, 0, 0, 1, mat, col, a, flat[i], flat[i + 1])
+	emitTris(mb, base, flat, tris)
 }
 function bbox(r) {
 	let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity
@@ -841,6 +1021,46 @@ function mesh(key, lod) {
 		}
 		return false
 	}
+	// street lights: where the road and track surfaces are (a pole can't stand on one), and the lamps placed so far
+	if (lod > 0 && !blk.surfaces) {
+		blk.surfaces = new Map()
+		blk.lines.forEach(({ cls, flags, pts }, l) => {
+			const st = LINE_STYLE[LINE_CLASSES[cls]]
+			if ((st[4] !== 0 && st[4] !== 1) || !st[2] || flags & 4) return
+			const half = st[2] / 2 + 0.6
+			for (let k = 0; k < pts.length / 3 - 1; k++) {
+				const seg = [l, pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2], pts[k * 3 + 3], pts[k * 3 + 4], pts[k * 3 + 5], half]
+				for (let i = Math.floor((Math.min(seg[1], seg[4]) - half) / 40); i <= Math.floor((Math.max(seg[1], seg[4]) + half) / 40); i++)
+					for (let j = Math.floor((Math.min(seg[2], seg[5]) - half) / 40); j <= Math.floor((Math.max(seg[2], seg[5]) + half) / 40); j++) {
+						const c = i * 4096 + j
+						if (!blk.surfaces.has(c)) blk.surfaces.set(c, [])
+						blk.surfaces.get(c).push(seg)
+					}
+			}
+		})
+	}
+	// (own: the lamp's own road, left out: on the inside of its bends its kerb is within reach of the next stretch)
+	const onSurface = (x, y, z, own) => {
+		for (const [sl, ax, ay, az, bx, by, bz, half] of blk.surfaces.get(Math.floor(x / 40) * 4096 + Math.floor(y / 40)) || []) {
+			const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
+			if (sl !== own && Math.hypot(x - ax - dx * t, y - ay - dy * t) < half && Math.abs(az + (bz - az) * t - z) < 3) return true
+		}
+		return false
+	}
+	const LAMP_GAP = 22 // no two lamps closer than this, whichever roads they light
+	const lamps = new Map()
+	const nearLamp = (x, y) => {
+		const ci = Math.floor(x / LAMP_GAP), cj = Math.floor(y / LAMP_GAP)
+		for (let i = ci - 1; i <= ci + 1; i++)
+			for (let j = cj - 1; j <= cj + 1; j++)
+				for (const [lx, ly] of lamps.get(i * 4096 + j) || []) if (Math.hypot(lx - x, ly - y) < LAMP_GAP) return true
+		return false
+	}
+	const addLamp = (x, y) => {
+		const c = Math.floor(x / LAMP_GAP) * 4096 + Math.floor(y / LAMP_GAP)
+		if (!lamps.has(c)) lamps.set(c, [])
+		lamps.get(c).push([x, y])
+	}
 	blk.lines.forEach(({ cls, flags, pts: flat }, l) => {
 		const n = flat.length / 3
 		const pts = []
@@ -892,11 +1112,12 @@ function mesh(key, lod) {
 			bridgeParts(mb, pts, half, lod, hexb(st[0] ? st[1] : st[3]), parapet, (x, y, z) => onOtherDeck(l, x, y, z))
 		}
 		if (lod > 0 && st[4] === 0 && st[2] >= 8 && !(flags & 4)) {
-			// street lights: a pole at the kerb, staggered from side to side, with its arm reaching over the road
+			// street lights: a pole at the kerb, staggered from side to side, with its arm reaching over the road.
+			// One side of a divided road has them on the kerb side only: the other half lights the other side.
 			const big = st[2] > 13
-			const gap = big ? 26 : 30
+			const gap = big ? 34 : 40
 			const poleH = big ? 9 : 7.5, arm = big ? 2.2 : 1.6
-			let next = 6 + hash(l * 13 + cls) * gap
+			let next = 8 + hash(l * 13 + cls) * gap
 			let dd = 0
 			let side = hash(l * 7 + 3) < 0.5 ? 1 : -1
 			for (let k = 0; k < n - 1; k++) {
@@ -904,19 +1125,22 @@ function mesh(key, lod) {
 				const L = Math.hypot(b[0] - a[0], b[1] - a[1])
 				if (L < 1e-3) continue
 				while (next < dd + L) {
-					// not in the middle of a junction
-					const inJunction = J && J.some((j) => Math.abs(j.d - next) < j.sb + 1.5)
-					if (!inJunction) {
-						const t = (next - dd) / L
-						const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L
-						const nx = uy * side, ny = -ux * side
-						const off = st[0] ? st[2] / 2 + 0.7 : st[2] / 2 + 0.3
-						const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
-						const z = a[2] + (b[2] - a[2]) * t
+					const t = (next - dd) / L
+					const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L
+					// (the median, if any, is on the left when M[k] > 0; side 1 is the right)
+					const s = M && M[k] ? (M[k] > 0 ? 1 : -1) : side
+					const nx = uy * s, ny = -ux * s
+					const off = st[2] / 2 + 0.9
+					const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
+					const z = a[2] + (b[2] - a[2]) * t
+					// not in a junction, on another road or track, or crowding another lamp
+					const ok = !(J && J.some((j) => Math.abs(j.d - next) < j.sb + 2)) && !onSurface(px, py, z, l) && !nearLamp(px, py)
+					if (ok) {
+						addLamp(px, py)
 						// a box centred on (cx, cy), half-length hl along (dx, dy), half-width hw across it
 						const box = (cx, cy, dx, dy, hl, hw, z0, z1) => {
 							const ex = -dy, ey = dx
-							mb.prism([[cx - dx * hl - ex * hw, cy - dy * hl - ey * hw], [cx + dx * hl - ex * hw, cy + dy * hl - ey * hw], [cx + dx * hl + ex * hw, cy + dy * hl + ey * hw], [cx - dx * hl + ex * hw, cy - dy * hl + ey * hw]], z0, z1, 0, POLE, 0)
+							mb.prism([[cx - dx * hl - ex * hw, cy - dy * hl - ey * hw], [cx + dx * hl - ex * hw, cy + dy * hl - ey * hw], [cx + dx * hl + ex * hw, cy + dy * hl + ey * hw], [cx - dx * hl + ex * hw, cy - dy * hl + ey * hw]], z0, z1, 7, POLE, 0)
 						}
 						box(px, py, ux, uy, 0.11, 0.11, z, z + poleH)
 						// the arm reaches out over the road (-n), with the lamp housing at its end
@@ -927,7 +1151,7 @@ function mesh(key, lod) {
 						glows.push(hx - nx * 0.15, hy - ny * 0.15, z, poleH - 0.3)
 						side = -side
 					}
-					next += inJunction ? 4 : gap
+					next += ok ? gap : 5
 				}
 				dd += L
 			}
@@ -970,9 +1194,11 @@ function mesh(key, lod) {
 	if (mb.ni) mranges.push([0, mb.ni, [-50, -50, 1050, 1050, 60]])
 	const [bi, bj] = key.split('_').map(Number)
 	const cells = Array.from({ length: NC * NC }, () => [])
+	// up close, the detailed buildings stand in for the plain ones they cover
+	const det = lod > 0 && blk.detail ? detailPlan(blk) : null
 	blk.blds.forEach((b, i) => {
 		const r0 = b.rings[0]
-		if (!r0 || r0.length < 6) return
+		if (!r0 || r0.length < 6 || (det && det.hidden.has(i))) return
 		let cx = 0, cy = 0
 		for (let k = 0; k < r0.length; k += 2) (cx += r0[k]), (cy += r0[k + 1])
 		cells[cellOf((cx * 2) / r0.length, (cy * 2) / r0.length)].push(i)
@@ -993,6 +1219,28 @@ function mesh(key, lod) {
 		}
 		if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
 	})
+	if (det) {
+		const dcells = Array.from({ length: NC * NC }, () => [])
+		blk.detail.forEach((f, k) => {
+			if (!f.cover) dcells[cellOf(...centroid(f.rings[0]))].push(k)
+		})
+		dcells.forEach((list) => {
+			if (!list.length) return
+			const start = mb.ni
+			const bb = emptyBox()
+			for (const k of list) {
+				const f = blk.detail[k]
+				const top = detailed(mb, f, det.heights[k], (Math.imul(f.seed + 1, 2246822519) ^ 0x5bd1e995) >>> 0)
+				for (const [x, y] of f.rings[0]) grow(bb, x, y, 2, top + 2)
+				// (an onion dome bulges past its footprint)
+				if (f.shape === 5) {
+					const o = onionBase(f.rings[0]), R = o.r * 1.2 + 2
+					for (const [dx, dy] of [[-R, -R], [R, R]]) grow(bb, o.cx + dx, o.cy + dy, 0, top + 2)
+				}
+			}
+			if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
+		})
+	}
 	// trees by cell
 	const T = blk.trees
 	const nt = T.length / 4
@@ -1030,6 +1278,15 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
 			const ds = new Response(new Blob([m.buf]).stream().pipeThrough(new DecompressionStream('gzip')))
 			const u8 = new Uint8Array(await ds.arrayBuffer())
 			const keys = parseRegion(u8)
+			if (m.dbuf) {
+				// (optional: a damaged file only loses the detailed buildings)
+				try {
+					const dz = new Response(new Blob([m.dbuf]).stream().pipeThrough(new DecompressionStream('gzip')))
+					for (const [k, list] of decode(new Uint8Array(await dz.arrayBuffer()))) if (blocks.has(k)) blocks.get(k).detail = list
+				} catch (err) {
+					console.warn('detail', m.id, err)
+				}
+			}
 			self.postMessage({ type: 'region', id: m.id, keys })
 		} else if (m.type === 'mesh') {
 			const r = mesh(m.key, m.lod)

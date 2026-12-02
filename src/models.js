@@ -237,7 +237,7 @@ export function bus(color, L = 12.2, artic = false) {
 }
 
 // The Mattapan Line's PCC streetcar: orange below, cream above, with a trolley pole.
-export function pcc() {
+export function pcc(withPole = true) {
 	const L = 14.2, W = 2.54, H = 3.05
 	const b = new B()
 	const x0 = -L / 2, x1 = L / 2, w = W / 2, zb = 0.45
@@ -258,19 +258,61 @@ export function pcc() {
 		b.endPanel(xe, -w * 0.8, w * 0.8, zw0, zw1 + 0.05, GLASS, 0.3)
 		b.endPanel(xe, -w * 0.92, w * 0.92, zb + 0.05, zb + 1.05, ORANGE)
 	}
-	// trolley pole, trailing up and back to the wire
+	// trolley pole base, and the pole itself trailing up and back to the wire (drawn separately in the live map,
+	// where it swings to keep its shoe on the wire: see trolleyPole)
 	b.box(-0.6, 0.6, -0.25, 0.25, H, H + 0.18, TRUCK)
-	b.quad([0, -0.05, H + 0.15], [0, 0.05, H + 0.15], [-5.2, 0.05, H + 1.45], [-5.2, -0.05, H + 1.45], norm([0.24, 0, 1]), TRUCK)
+	if (withPole) b.quad([0, -0.05, H + 0.15], [0, 0.05, H + 0.15], [-5.2, 0.05, H + 1.45], [-5.2, -0.05, H + 1.45], norm([0.24, 0, 1]), TRUCK)
 	return { ...b.out(), length: L, width: W, height: H, lights: { x: L / 2 + 0.02, y: 0, z: zb + 0.75 } }
+}
+
+// One section of an articulated vehicle: the part of a model in front of (side 1) or behind (side -1) a joint
+// across it at x = xj, re-centred on the joint. Every face is a four-vertex quad (see B), so a face wholly on the
+// other side is dropped and one that spans the joint is cut short at it.
+export function section(m, xj, side) {
+	const v = [], i = []
+	const nq = m.v.length / 40
+	for (let q = 0; q < nq; q++) {
+		let other = true
+		for (let k = 0; k < 4; k++) if ((m.v[(q * 4 + k) * 10] - xj) * side > 1e-4) other = false
+		if (other) continue
+		const base = v.length / 10
+		for (let k = 0; k < 4; k++) {
+			const o = (q * 4 + k) * 10
+			const row = Array.from(m.v.subarray(o, o + 10))
+			row[0] = side > 0 ? Math.max(row[0], xj) - xj : Math.min(row[0], xj) - xj
+			v.push(...row)
+		}
+		for (let k = 0; k < 6; k++) i.push(m.i[q * 6 + k] - q * 4 + base)
+	}
+	const L = side > 0 ? m.length / 2 - xj : xj + m.length / 2
+	// (the rear section carries the cab-end lights at its own end, for a tail)
+	const lights = m.lights ? { ...m.lights, x: side > 0 ? m.lights.x - xj : -m.lights.x - xj } : null
+	return { v: new Float32Array(v), i: new Uint16Array(i), length: L, width: m.width, height: m.height, lights }
+}
+
+// A trolley pole on its own: pivoting at the origin on the roof (z = 3.2), trailing back along -x to its shoe.
+export const POLE = { reach: 5.2, base: 3.2 }
+export function trolleyPole() {
+	const b = new B()
+	const z0 = POLE.base, z1 = z0 + 1.3, L = POLE.reach
+	b.quad([0, -0.05, z0], [0, 0.05, z0], [-L, 0.05, z1], [-L, -0.05, z1], norm([0.24, 0, 1]), TRUCK)
+	b.quad([0, 0.05, z0], [0, -0.05, z0], [-L, -0.05, z1], [-L, 0.05, z1], norm([-0.24, 0, -1]), TRUCK)
+	// the shoe on the wire
+	b.box(-L - 0.25, -L + 0.15, -0.08, 0.08, z1 - 0.05, z1 + 0.08, TRUCK)
+	return { ...b.out(), length: L, width: 0.2, height: z1, lights: null }
 }
 
 export const CAR = {
 	Red: { len: 21.0, gap: 0.9 },
 	Orange: { len: 21.3, gap: 0.9 },
 	Blue: { len: 14.8, gap: 0.8 },
-	Green: { len: 22.6, gap: 0.6 },
+	// two sections, each carried on an end truck and the shared truck under the joint in the middle
+	Green: { len: 22.6, gap: 0.6, artic: true },
 	CR: { len: 25.9, gap: 1.1, loco: 21.2 },
-	Bus: { len: 12.2 },
-	SL: { len: 18.3 },
+	// a 40 ft bus: axles 2.6 m behind the nose and 3.2 m ahead of the tail (from the middle, forward +)
+	Bus: { len: 12.2, front: 3.5, rear: -2.9 },
+	// a 60 ft bus: the front section steers on its front axle and is carried on its middle axle; the trailer hangs
+	// from the joint just behind that, on its own rear axle (positions in metres from the joint, forward +)
+	SL: { len: 18.3, joint: -2.11, front: 8.66, middle: 0.65, rear: -4.44 },
 	Mattapan: { len: 14.2 },
 }

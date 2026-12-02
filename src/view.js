@@ -8,6 +8,8 @@ import { MAX_SCALE } from './config.js'
 import { camera, plane, ground, planeBounds, transition, turn, wrap, apply, invert, IDENTITY, TILT, TOP, STEP } from './camera.js'
 
 const TURN_MS = 480
+// a cut under fog: the fog comes in, the camera moves while the view is covered, then the fog lifts
+const FOG_IN = 350, FOG_HOLD = 80, FOG_OUT = 600
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export class View {
@@ -32,6 +34,8 @@ export class View {
 		this.turnAnim = null
 		this.nextPending = 0
 		this.onCamera = null
+		this.fogCut = null // { t0, moved, movedAt }
+		this.mapBusy = false // tiles still to draw for this view (set by main.js)
 	}
 	setBounds(b) {
 		this.b = b // {X0,Y0,X1,Y1}
@@ -244,14 +248,28 @@ export class View {
 			this.clamp()
 			this.dirty = true
 		}
-		if (this.follow) {
-			const f = this.follow()
-			if (f) {
-				// f: the world point to follow, and where on screen to keep it (px from the middle)
-				const [x, y, z, sx, sy] = f
-				const [pu, pv] = plane(this.cam, x, y, Math.max(0, z))
-				const [ou, ov] = apply(this.dispInv, sx / this.scale, -sy / this.scale)
-				const p = [pu - ou, pv - ov]
+		const cut = this.fogCut
+		if (cut && !cut.moved && now - cut.t0 >= FOG_IN) {
+			// covered: jump straight to what is being followed
+			cut.moved = true
+			cut.movedAt = now
+			const p = this.followTarget()
+			if (p) {
+				;[this.cu, this.cv] = p
+				this.zoomAnim = null
+				this.vel = [0, 0]
+				this.clamp()
+				this.dirty = true
+			}
+		}
+		// hold the fog a little longer (up to a second or so) while the map there is still being drawn
+		// (judged from the frame after the move, when mapBusy describes the new place)
+		if (cut && cut.moved && now > cut.movedAt && this.mapBusy && now - cut.t0 > FOG_IN + FOG_HOLD / 2 && now - cut.movedAt < 1200) cut.t0 = Math.max(cut.t0, now - FOG_IN - FOG_HOLD / 2)
+		if (cut && now - cut.t0 >= FOG_IN + FOG_HOLD + FOG_OUT) this.fogCut = null
+		// while the fog comes in the camera waits, rather than sweeping across the map under it
+		if (this.follow && !(cut && !cut.moved)) {
+			const p = this.followTarget()
+			if (p) {
 				const k = 1 - Math.exp(-dt * 5)
 				this.cu += (p[0] - this.cu) * k
 				this.cv += (p[1] - this.cv) * k
@@ -259,6 +277,36 @@ export class View {
 				this.dirty = true
 			}
 		}
+	}
+	// The middle of the screen that puts the followed vehicle where it is wanted on screen, or null.
+	followTarget() {
+		const f = this.follow?.()
+		if (!f) return null
+		// f: the world point to follow, and where on screen to keep it (px from the middle)
+		const [x, y, z, sx, sy] = f
+		const [pu, pv] = plane(this.cam, x, y, Math.max(0, z))
+		const [ou, ov] = apply(this.dispInv, sx / this.scale, -sy / this.scale)
+		return [pu - ou, pv - ov]
+	}
+	/** Cut to the followed vehicle's new place under fog, instead of sweeping the camera across the map. */
+	cut() {
+		const now = performance.now()
+		const c = this.fogCut
+		// already on its way in: it will move to wherever the vehicle is by then
+		if (c && !c.moved) return
+		// (resuming from the fog as thick as it is now: the inverse of the ease in fogAlpha)
+		const a = this.fogAlpha(now)
+		this.fogCut = { t0: now - (0.5 - Math.sin(Math.asin(1 - 2 * a) / 3)) * FOG_IN, moved: false }
+	}
+	/** How thick the fog of a cut is, 0 to 1. */
+	fogAlpha(now) {
+		const c = this.fogCut
+		if (!c) return 0
+		const e = now - c.t0
+		const ease = (t) => t * t * (3 - 2 * t)
+		if (e < FOG_IN) return ease(e / FOG_IN)
+		if (e < FOG_IN + FOG_HOLD) return 1
+		return 1 - ease(Math.min(1, (e - FOG_IN - FOG_HOLD) / FOG_OUT))
 	}
 
 	// Turn the shown view by deg about screen point (x, y), keeping the ground there in place.
