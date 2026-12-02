@@ -373,10 +373,13 @@ export class Trains {
 	}
 	// Place a vehicle afresh at s along its shape: it fades out where it was drawn while it fades in there.
 	replace(rec, s) {
-		if (rec.shape && rec.sDisp !== undefined && rec.alpha > 0.05) {
+		const from = rec.shape && rec.sDisp !== undefined ? this.position(rec) : null
+		if (from && rec.alpha > 0.05) {
 			const cars = this.consist(rec)
 			if (cars.length) this.fading.push({ cars, alpha: rec.alpha, rec })
 		}
+		// (listeners: the camera, when it is following this vehicle)
+		if (from && rec.shape) this.onReplace?.(rec, from, rec.shape.at(s))
 		rec.sDisp = s
 		rec.vDisp = 0
 		rec.rig = null
