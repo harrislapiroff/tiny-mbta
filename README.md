@@ -25,7 +25,7 @@ npm install
 npm run dev        # dev build, rebuilt on change, served at http://localhost:8080
 npm run build      # production build into dist/
 npm run preview    # production build, served at http://localhost:8080
-npm test           # unit tests for the track, motion and sun maths
+npm test           # unit tests for the track, motion, sun and roof maths
 ```
 
 Pushes to `main` are tested, built and deployed to GitHub Pages by `.github/workflows/pages.yml`; pull requests are tested and built only.
@@ -55,6 +55,7 @@ Arrow keys pan, `+` and `−` zoom, `Q` and `E` turn, `N` turns north up, `T` sw
 ## How it works
 
 - **Map data** comes from OpenStreetMap via OpenFreeMap's OpenMapTiles vector tiles (z14), turned by the scripts in `tools/data/` into 112 small region files (`public/map/*.bin`, ~8 MB in all, loaded nearest-first). Buildings carry OSM heights where known; elsewhere heights are estimated from footprint size. Small near-rectangular houses get gabled roofs; long, narrow blocks of three to six storeys are drawn as terraces of brick and brownstone row houses, each house a slightly different shade; flat roofs get a parapet and cornice; trees are scattered by rule (woods, parks, street trees along residential roads).
+- **Detailed buildings**: the vector tiles carry only a footprint and a height for each building, but OpenStreetMap has more for many of Boston's: building parts, each with its own height and base (the State House's drum, dome and lantern; church towers and spires; the setbacks of the towers), roof shapes and heights, and wall and roof colours and materials. `tools/data/buildings_detail.mjs` fetches them from the Overpass API into `public/map/d_*.bin`, one beside each region file (about 3,000 parts and 5,900 whole buildings, 190 KB in all). Up close, they take the place of the plain buildings they cover (more than half of whose footprint they cover), and churches and towers get plain stone walls instead of rows of office windows. Their roofs (gabled, hipped, half-hipped, pyramidal, dome, onion, skillion, gambrel, mansard, round) are built in `src/roofs.js` as a height field over the footprint, cut into flat pieces, with the walls' tops following the roof so gable ends rise to the ridge; an onion dome is a surface of revolution. Mapped colours are used, toned down where they are plain names (a "red" wall is brick, not #ff0000), and materials choose the palette: brick, brownstone, stone, glass curtain walls, copper roofs gone green, a gold dome. Far out, the plain buildings stay.
 - **Rendering** is hand-written WebGL 2. Geometry is meshed in Web Workers, then rendered once into a cache of 512 px tiles (4× MSAA, per-tile shadow maps, emissive and depth channels), so each frame only composites cached tiles and draws the trains. Tile depth is written back during compositing, so trains are hidden by the buildings in front of them and by the ground in tunnels.
 - **Road markings** are drawn in the road shader from a few numbers per segment, worked out when a block is meshed (`junctions()` in `src/mesher.worker.js`). Centre and lane lines stop short of junctions. Crosswalks come from the map: wherever a mapped footpath crosses a road there is a zebra with stop lines before it (about 20,000 of them); only where no footpaths are mapped nearby does a junction with a through street get a made-up one. One-way streets come from the map data too: each side of a divided road gets a yellow line along the median and lanes counted out from it, a plain one-way street just lanes. The data has no lane counts, so the number of lanes follows from the road's class, and pieces of road too short to stripe sensibly (slip roads, rotaries) are left plain.
 - **View**: an orthographic camera looking down at 45° (or straight down), facing any of eight compass points (`src/camera.js`). Zoom runs from the whole model fitting the screen to 4 CSS px per metre, as on Tiny SFO. Each camera has its own tiles in the cache. When the camera turns or tilts, the screen keeps showing the old tiles through a 2D transform that is exact for the ground (buildings lean a little mid-turn), while tiles for the new view are rendered; once they are ready, it switches over.
@@ -70,7 +71,7 @@ Arrow keys pan, `+` and `−` zoom, `Q` and `E` turn, `N` turns north up, `T` sw
 npm run data:map
 ```
 
-runs the whole pipeline (`tools/data/rebuild.sh`). It needs Node 22+ and Python 3 with `numpy`, `shapely`, `mapbox-vector-tile` and `mapbox-earcut`, and network access to `tiles.openfreemap.org` and `api-v3.mbta.com`. Downloads and intermediate files are kept in `.mapbuild/`; delete it to start from fresh data. The steps:
+runs the whole pipeline (`tools/data/rebuild.sh`). It needs Node 22+ and Python 3 with `numpy`, `shapely`, `mapbox-vector-tile` and `mapbox-earcut`, and network access to `tiles.openfreemap.org`, `api-v3.mbta.com` and `overpass-api.de`. Downloads and intermediate files are kept in `.mapbuild/`; delete it to start from fresh data. The steps:
 
 | Step | Output |
 | --- | --- |
@@ -79,11 +80,12 @@ runs the whole pipeline (`tools/data/rebuild.sh`). It needs Node 22+ and Python 
 | `trees_from_map.py` | The trees in the current map, to carry over (the script that first scattered them is not in this repository) |
 | `process.py`, `stage2.py` | Geometry projected, classified and dissolved; building heights; bridge heights (spans side by side share one); one-way streets; the tunnels, set aside in `tools/data/tunnels.json` |
 | `stage3.py` | `public/map/*.bin` |
+| `buildings_detail.mjs` | `public/map/d_*.bin`: building parts and buildings with roof shapes, colours or materials, from one Overpass query (kept in `.mapbuild/osm_detail.json`); notes in `public/map/index.json` which blocks have them |
 | `transit.py` | `public/transit.json`: rail shapes with their height profiles, and stops |
 | `tracks.mjs` | Adds to `transit.json` which track each direction runs on, from the mapped tracks and tunnels |
 | `buses.mjs` | `public/buses.json`: bus routes moved sideways onto their streets (the right-hand side of a two-way street, the middle of a one-way one), raised onto bridge decks and sunk into tunnels |
 
-`npm run data:tracks` and `npm run data:buses` rerun the last two alone (run `data:buses` when the MBTA changes its bus routes), and `npm run data:snapshot` saves the live feed for offline development. The API tools respect the keyless rate limit; set `MBTA_API_KEY` to go faster.
+`npm run data:detail` reruns the detailed buildings alone (behind a proxy, Node's `fetch` needs `NODE_USE_ENV_PROXY=1`; `--input file.json` reads a saved Overpass response instead, such as the small `test/fixtures/osm_detail.json`). `npm run data:tracks` and `npm run data:buses` rerun the last two alone (run `data:buses` when the MBTA changes its bus routes), and `npm run data:snapshot` saves the live feed for offline development. The API tools respect the keyless rate limit; set `MBTA_API_KEY` to go faster.
 
 ## Credits
 

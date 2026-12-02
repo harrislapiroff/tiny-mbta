@@ -1,6 +1,8 @@
 // Builds GPU-ready geometry for one map block. Runs in a worker so meshing never stalls a frame.
 import earcut from 'earcut'
 import { LINE_CLASSES, LINE_STYLE, LINE_MARKING, JUNCTION_ROADS } from './config.js'
+import { signedArea, minRect, roofModel, roofPieces, wallTop, roofHeight, onion, coverage, inRings, centroid } from './roofs.js'
+import { decode } from './detail.js'
 
 const Q = 0.25 // metres per stored unit
 const BRIDGE = 1, ONEWAY = 8 // line flags (stage2.py): one-way lines run the way their traffic does
@@ -103,47 +105,6 @@ class MeshBuilder {
 	out() {
 		return { vbuf: this.buf.slice(0, this.n * 24), idx: this.idx.slice(0, this.ni) }
 	}
-}
-
-function signedArea(r) {
-	let a = 0
-	for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1])
-	return a / 2
-}
-
-// Minimum-area bounding rectangle via the convex hull's edge directions.
-function hull(pts) {
-	const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1])
-	const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-	const lo = [], up = []
-	for (const q of p) {
-		while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop()
-		lo.push(q)
-	}
-	for (let i = p.length - 1; i >= 0; i--) {
-		const q = p[i]
-		while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop()
-		up.push(q)
-	}
-	return lo.slice(0, -1).concat(up.slice(0, -1))
-}
-function minRect(pts) {
-	const h = hull(pts)
-	let best
-	for (let i = 0; i < h.length; i++) {
-		const [x0, y0] = h[i], [x1, y1] = h[(i + 1) % h.length]
-		const L = Math.hypot(x1 - x0, y1 - y0)
-		if (L < 1e-6) continue
-		const ux = (x1 - x0) / L, uy = (y1 - y0) / L
-		let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity
-		for (const [x, y] of h) {
-			const a = x * ux + y * uy, b = -x * uy + y * ux
-			a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b)
-		}
-		const area = (a1 - a0) * (b1 - b0)
-		if (!best || area < best.area) best = { area, ux, uy, a0, a1, b0, b1 }
-	}
-	return best
 }
 
 function hash(n) {
@@ -336,6 +297,163 @@ function parapet(mb, rings, h, lip, col, roof, a) {
 			mb.quad(mb.v(i1x, i1y, h, -nx, -ny, 0, 0, inner, a, 0, h), mb.v(i0x, i0y, h, -nx, -ny, 0, 0, inner, a, L, h), mb.v(i0x, i0y, z1, -nx, -ny, 0, 0, inner, a, L, z1), mb.v(i1x, i1y, z1, -nx, -ny, 0, 0, inner, a, 0, z1))
 		}
 	}
+}
+// ---- detailed buildings: OpenStreetMap building parts and roof shapes (tools/data/buildings_detail.mjs) ----
+// Which plain buildings the detailed ones replace (most of their footprint covered), and a height for each
+// detailed one: its own, or else that of the plain building it stands in.
+function detailPlan(blk) {
+	if (blk.plan) return blk.plan
+	const D = blk.detail, G = 25, grid = new Map()
+	const cellKey = (i, j) => (i + 64) * 4096 + j + 64
+	const boxes = D.map((f) => bbox(f.rings[0]))
+	boxes.forEach((b, k) => {
+		for (let i = Math.floor(b[0] / G); i <= Math.floor(b[2] / G); i++)
+			for (let j = Math.floor(b[1] / G); j <= Math.floor(b[3] / G); j++) {
+				const c = cellKey(i, j)
+				if (!grid.has(c)) grid.set(c, [])
+				grid.get(c).push(k)
+			}
+	})
+	const covered = (x, y) =>
+		(grid.get(cellKey(Math.floor(x / G), Math.floor(y / G))) || []).some((k) => {
+			const b = boxes[k]
+			return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, D[k].rings)
+		})
+	const hidden = new Set(), plain = []
+	blk.blds.forEach((b, i) => {
+		const rings = b.rings.map((a) => {
+			const ring = []
+			for (let k = 0; k < a.length; k += 2) ring.push([a[k], a[k + 1]])
+			return ring
+		})
+		if (!rings[0] || rings[0].length < 3) return
+		const bb = bbox(rings[0])
+		let near = false
+		for (let i = Math.floor(bb[0] / G); i <= Math.floor(bb[2] / G) && !near; i++)
+			for (let j = Math.floor(bb[1] / G); j <= Math.floor(bb[3] / G) && !near; j++) near = grid.has(cellKey(i, j))
+		if (!near) return
+		plain.push([rings, bb, b.h])
+		if (coverage(rings, covered) >= 0.5) hidden.add(i)
+	})
+	const heights = D.map((f) => {
+		if (f.h > 0) return f.h
+		const [x, y] = centroid(f.rings[0])
+		for (const [rings, b, h] of plain) if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, rings)) return Math.max(h, f.mh + 3)
+		return f.mh + 10
+	})
+	return (blk.plan = { hidden, heights })
+}
+
+const WALL_BY_MAT = [null, BRICK, STONE, GLASS, CLAP, [hexb('#c9c3b8')], [hexb('#a7adb2')], STONE, BROWN]
+const ROOF_BY_MAT = [null, '#a5553a', '#5a5f66', '#8d9396', '#6fa58c', '#9db3c4', '#d4a93a', '#5e5e60', '#bdb8ae'].map((c) => c && hexb(c))
+// One detailed building or part, from its base (min_height) to the top of its roof. Returns the top.
+function detailed(mb, f, h, seed) {
+	const rings = f.rings, outer = rings[0]
+	const area = signedArea(outer)
+	if (area < 0.5) return h
+	const pick = (list, k) => list[Math.floor(hash(seed * 7 + k) * list.length) % list.length]
+	const mh = Math.min(f.mh, h - 0.3)
+	// a pitched roof over a courtyard is beyond this; such buildings get a flat one
+	let shape = rings.length > 1 ? 0 : f.shape
+	const model = shape && shape !== 5 ? roofModel(outer, shape, f.dir, f.across) : null
+	if (!model && shape !== 5) shape = 0
+	let H = 0, eave = h
+	if (shape) {
+		// heights counted in storeys stop at the eaves, and the roof goes on top
+		H = f.roofH || roofHeight(shape, model, f.levelsOnly ? h + (h - mh) : h, mh, outer, f.isPart)
+		if (!f.levelsOnly) {
+			H = Math.min(H, h - mh)
+			eave = h - H
+		}
+	}
+	const top = eave + H
+	// colours: the map's own, else by material, else as the plain buildings are coloured
+	let wall = f.wall, wallMat = f.wallMat === 3 ? 2 : 1
+	if (!wall && WALL_BY_MAT[f.wallMat]) wall = pick(WALL_BY_MAT[f.wallMat], 2)
+	if (!wall) {
+		// curtain walls for big towers only: a church tower among them is stone
+		if (top > 45 && area > 600 && hash(seed + 3) < 0.65) (wall = pick(GLASS, 2)), (wallMat = 2)
+		else wall = hash(seed + 5) < 0.5 ? pick(BRICK, 2) : pick(STONE, 2)
+	}
+	// no rows of windows on churches, or on small pieces: turrets, drums, chimneys
+	if (f.plain || area < 30 || eave - mh < 2) wallMat = 0
+	const roof = f.roof || ROOF_BY_MAT[f.roofMat] || (shape ? pick(ROOF_PITCH, 4) : pick(ROOF_FLAT, 1))
+	const roofMat = shape ? 4 : 0
+	const a = Math.floor(hash(seed + 9) * 255)
+
+	// walls, their tops following the roof
+	for (let ri = 0; ri < rings.length; ri++) {
+		const ring = rings[ri]
+		const n = ring.length
+		let per = 0
+		for (let k = 0; k < n; k++) {
+			const p0 = ring[k], p1 = ring[(k + 1) % n]
+			const dx = p1[0] - p0[0], dy = p1[1] - p0[1], L = Math.hypot(dx, dy)
+			if (L < 0.05) continue
+			const nx = dy / L, ny = -dx / L
+			const tops = model && ri === 0 ? wallTop(model, p0, p1) : [[0, 0], [1, 0]]
+			mb.grow(tops.length * 4, tops.length * 6)
+			for (let s = 0; s < tops.length - 1; s++) {
+				const [t0, f0] = tops[s], [t1, f1] = tops[s + 1]
+				const z0 = eave + H * f0, z1 = eave + H * f1
+				if (z0 - mh < 0.02 && z1 - mh < 0.02) continue
+				const x0 = p0[0] + dx * t0, y0 = p0[1] + dy * t0, x1 = p0[0] + dx * t1, y1 = p0[1] + dy * t1
+				const u0 = per + L * t0, u1 = per + L * t1
+				mb.quad(
+					mb.v(x0, y0, mh, nx, ny, 0, wallMat, wall, a, u0, mh),
+					mb.v(x1, y1, mh, nx, ny, 0, wallMat, wall, a, u1, mh),
+					mb.v(x1, y1, z1, nx, ny, 0, wallMat, wall, a, u1, z1),
+					mb.v(x0, y0, z0, nx, ny, 0, wallMat, wall, a, u0, z0),
+				)
+			}
+			per += L
+		}
+	}
+	// the roof
+	if (shape === 5) {
+		flatTop(mb, rings, eave, roofMat, roof, a)
+		const o = onion(outer, eave, H)
+		mb.grow(o.verts.length, o.tris.length * 3)
+		const base = mb.n
+		for (const [x, y, z, nx, ny, nz] of o.verts) mb.v(x, y, z, nx, ny, nz, 4, roof, a, x, y)
+		for (const [p, q, r] of o.tris) mb.tri(base + p, base + q, base + r)
+	} else if (model) {
+		for (const piece of roofPieces(model, outer)) {
+			const [nx, ny, nz] = norm([-H * piece.gx, -H * piece.gy, 1])
+			const flat = []
+			for (const [x, y] of piece.pts) flat.push(x, y)
+			const tris = earcut(flat)
+			mb.grow(piece.pts.length, tris.length)
+			const base = mb.n
+			for (const [x, y, fz] of piece.pts) mb.v(x, y, eave + H * fz, nx, ny, nz, roofMat, roof, a, x, y)
+			emitTris(mb, base, flat, tris)
+		}
+	} else {
+		flatTop(mb, rings, h, roofMat, roof, a)
+		if (!f.isPart && h > 5 && area > 40) parapet(mb, rings, h, h > 30 ? 1.0 : 0.7, wallMat === 2 ? hexb('#c9ccd0') : mix(wall, CORNICE, 0.5), roof, a)
+	}
+	return top
+}
+// Triangles from earcut, wound counter-clockwise seen from above.
+function emitTris(mb, base, flat, tris) {
+	for (let i = 0; i < tris.length; i += 3) {
+		const p = tris[i], q = tris[i + 1], s = tris[i + 2]
+		const cr = (flat[q * 2] - flat[p * 2]) * (flat[s * 2 + 1] - flat[p * 2 + 1]) - (flat[q * 2 + 1] - flat[p * 2 + 1]) * (flat[s * 2] - flat[p * 2])
+		if (cr >= 0) mb.tri(base + p, base + q, base + s)
+		else mb.tri(base + p, base + s, base + q)
+	}
+}
+function flatTop(mb, rings, z, mat, col, a) {
+	const flat = [], holes = []
+	for (let i = 0; i < rings.length; i++) {
+		if (i) holes.push(flat.length / 2)
+		for (const [x, y] of rings[i]) flat.push(x, y)
+	}
+	const tris = earcut(flat, holes.length ? holes : undefined)
+	mb.grow(flat.length / 2, tris.length)
+	const base = mb.n
+	for (let i = 0; i < flat.length; i += 2) mb.v(flat[i], flat[i + 1], z, 0, 0, 1, mat, col, a, flat[i], flat[i + 1])
+	emitTris(mb, base, flat, tris)
 }
 function bbox(r) {
 	let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity
@@ -1069,9 +1187,11 @@ function mesh(key, lod) {
 	if (mb.ni) mranges.push([0, mb.ni, [-50, -50, 1050, 1050, 60]])
 	const [bi, bj] = key.split('_').map(Number)
 	const cells = Array.from({ length: NC * NC }, () => [])
+	// up close, the detailed buildings stand in for the plain ones they cover
+	const det = lod > 0 && blk.detail ? detailPlan(blk) : null
 	blk.blds.forEach((b, i) => {
 		const r0 = b.rings[0]
-		if (!r0 || r0.length < 6) return
+		if (!r0 || r0.length < 6 || (det && det.hidden.has(i))) return
 		let cx = 0, cy = 0
 		for (let k = 0; k < r0.length; k += 2) (cx += r0[k]), (cy += r0[k + 1])
 		cells[cellOf((cx * 2) / r0.length, (cy * 2) / r0.length)].push(i)
@@ -1092,6 +1212,23 @@ function mesh(key, lod) {
 		}
 		if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
 	})
+	if (det) {
+		const dcells = Array.from({ length: NC * NC }, () => [])
+		blk.detail.forEach((f, k) => {
+			if (!f.cover) dcells[cellOf(...centroid(f.rings[0]))].push(k)
+		})
+		dcells.forEach((list) => {
+			if (!list.length) return
+			const start = mb.ni
+			const bb = emptyBox()
+			for (const k of list) {
+				const f = blk.detail[k]
+				const top = detailed(mb, f, det.heights[k], (Math.imul(f.group + 1, 2246822519) ^ Math.imul(bi * 64 + bj, 40503)) >>> 0)
+				for (const [x, y] of f.rings[0]) grow(bb, x, y, 2, top + 2)
+			}
+			if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
+		})
+	}
 	// trees by cell
 	const T = blk.trees
 	const nt = T.length / 4
@@ -1129,6 +1266,10 @@ if (typeof self !== 'undefined') self.onmessage = async (e) => {
 			const ds = new Response(new Blob([m.buf]).stream().pipeThrough(new DecompressionStream('gzip')))
 			const u8 = new Uint8Array(await ds.arrayBuffer())
 			const keys = parseRegion(u8)
+			if (m.dbuf) {
+				const dz = new Response(new Blob([m.dbuf]).stream().pipeThrough(new DecompressionStream('gzip')))
+				for (const [k, list] of decode(new Uint8Array(await dz.arrayBuffer()))) if (blocks.has(k)) blocks.get(k).detail = list
+			}
 			self.postMessage({ type: 'region', id: m.id, keys })
 		} else if (m.type === 'mesh') {
 			const r = mesh(m.key, m.lod)

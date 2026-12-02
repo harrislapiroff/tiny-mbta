@@ -10,7 +10,8 @@
     "data:tracks": "node tools/data/tracks.mjs",
     "data:buses": "node tools/data/buses.mjs",
     "data:snapshot": "node tools/snapshot.mjs",
-    "data:map": "sh tools/data/rebuild.sh"
+    "data:map": "sh tools/data/rebuild.sh",
+    "data:detail": "node tools/data/buildings_detail.mjs"
   },
   "license": "ISC",
   "devDependencies": {
