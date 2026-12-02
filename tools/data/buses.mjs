@@ -4,11 +4,13 @@
 //
 // Downloads every bus route's shapes from the MBTA API and fits them to the map: each is moved sideways onto
 // the street it follows (the right-hand side of a two-way street, the middle of a one-way one), raised onto
-// bridge decks, and sunk into the tunnels stage2.py recorded. Then simplified, in the map's local metres.
+// bridge decks, and sunk into the tunnels stage2.py recorded. Turns are opened out to what a bus can drive
+// (shapeTurns in src/motion.js). Then simplified, in the map's local metres.
 // About 20 requests; without MBTA_API_KEY they are spaced out to respect the rate limit (a minute or so).
 import { writeFileSync } from 'node:fs'
 import { api, decodePolyline, mapLines, tunnelLines, SegmentIndex, smoothOffsets } from './mbta.mjs'
 import { project, LINE_CLASSES, LINE_STYLE } from '../../src/config.js'
+import { shapeTurns } from '../../src/motion.js'
 
 const cacheAt = process.argv.indexOf('--cache')
 const cache = cacheAt > 0 ? process.argv[cacheAt + 1] : null
@@ -171,11 +173,15 @@ for (const [sid, poly] of rawShapes) {
 		const key = `${route}: ${Math.round(pts[i][0] / 50) * 50},${Math.round(pts[i][1] / 50) * 50} → ${Math.round(pts[j][0] / 50) * 50},${Math.round(pts[j][1] / 50) * 50}`
 		tunnelLog.set(key, (j - i) * STEP)
 	}
-	// keep detail inside the model, very little beyond its edge
+	// turns a bus can drive: no tighter than 11 m, swinging out before a right turn (see shapeTurns)
+	const turned = shapeTurns(pts.flat())
+	pts.length = 0
+	for (let i = 0; i < turned.length; i += 3) pts.push([turned[i], turned[i + 1], turned[i + 2]])
+	// keep detail inside the model (enough to hold the turns' curves), very little beyond its edge
 	const out = []
 	let run = [], inside = null
 	const flush = () => {
-		if (run.length) out.push(...simplify(run, inside ? 0.9 : 25).slice(out.length ? 1 : 0))
+		if (run.length) out.push(...simplify(run, inside ? 0.3 : 25).slice(out.length ? 1 : 0))
 	}
 	for (const p of pts) {
 		const now = inMap(p, 300)

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Shape, undelta, profile, profileAt, quickest, drive, bearingToHeading, turnToward } from '../src/motion.js'
+import { Shape, undelta, profile, profileAt, quickest, drive, joinShapes, shapeTurns, bearingToHeading, turnToward } from '../src/motion.js'
 
 // an L-shaped track: 100 m east, then 100 m north, climbing 10 m on the second leg
 const L = () => new Shape('L', { route: 'Red', dir: 0, p: [0, 0, 0, 100, 0, 0, 100, 100, 10] })
@@ -143,4 +143,36 @@ test('drive never exceeds the top speed, taking longer instead', () => {
 	assert.ok(p.T > 10)
 	for (let t = 0; t <= p.T; t += 0.25) assert.ok(profileAt(p.prof, t)[1] <= 13.5 + 1e-6)
 	assert.ok(Math.abs(profileAt(p.prof, p.T)[0] - 500) < 1e-6)
+})
+
+test('joinShapes runs from the end of one trip round to the start of the next', () => {
+	// out east 100 m, then back west along a parallel line 20 m north
+	const a = new Shape('a', { p: [0, 0, 0, 100, 0, 0] })
+	const b = new Shape('b', { p: [100, 20, 0, 0, 20, 0] })
+	const j = joinShapes(a, 60, b)
+	assert.ok(j)
+	assert.equal(j.base, b)
+	// starts where the vehicle is (60 m along a, from the start of that segment), ends at b's end
+	assert.deepEqual(j.at(0).slice(0, 2), [0, 0])
+	assert.deepEqual(j.at(j.len).slice(0, 2), [0, 20])
+	// the way round goes beyond the end of the line before coming back
+	let far = 0
+	for (let s = 0; s < j.len; s += 1) far = Math.max(far, j.at(s)[0])
+	assert.ok(far > 100)
+	// b's start sits at baseAt along the joined path
+	const [x, y] = j.at(j.baseAt)
+	assert.ok(Math.hypot(x - 100, y - 20) < 1e-6)
+	assert.equal(joinShapes(a, 0, new Shape('c', { p: [900, 900, 0, 1000, 900, 0] })), null)
+})
+
+test('shapeTurns opens a right-angle corner to a bus turning circle and swings out before a right turn', () => {
+	const q = shapeTurns([0, 0, 0, 60, 0, 0, 60, -60, 0])
+	const pts = []
+	for (let i = 0; i < q.length; i += 3) pts.push([q[i], q[i + 1]])
+	// the corner is cut: nothing passes within 2 m of the sharp corner
+	assert.ok(pts.every(([x, y]) => Math.hypot(x - 60, y) > 2))
+	// out to the left (north) before turning right (south)
+	assert.ok(Math.max(...pts.filter(([x]) => x < 55).map(([, y]) => y)) > 0.8)
+	// and still ends where it ended
+	assert.deepEqual(pts[pts.length - 1], [60, -60])
 })

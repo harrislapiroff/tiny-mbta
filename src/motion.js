@@ -179,3 +179,122 @@ export function turnToward(h, target, k) {
 	if (d < -Math.PI) d += 2 * Math.PI
 	return h + d * k
 }
+
+// ------------------------------------------------------------------ shaping a bus's path
+// The radius of the circle through three points (Infinity when they are in line).
+function circumR(a, b, c) {
+	const ab = Math.hypot(b[0] - a[0], b[1] - a[1]), bc = Math.hypot(c[0] - b[0], c[1] - b[1]), ca = Math.hypot(a[0] - c[0], a[1] - c[1])
+	const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+	return cross < 1e-9 ? Infinity : (ab * bc * ca) / (2 * cross)
+}
+/** Resample a path (flat x, y, z triples) every `step` metres, keeping its corners' places roughly. */
+export function resample(p, step) {
+	const out = [[p[0], p[1], p[2]]]
+	let carry = 0
+	for (let i = 3; i < p.length; i += 3) {
+		const ax = p[i - 3], ay = p[i - 2], az = p[i - 1], bx = p[i], by = p[i + 1], bz = p[i + 2]
+		const L = Math.hypot(bx - ax, by - ay)
+		let t = step - carry
+		while (t <= L) {
+			const k = t / L
+			out.push([ax + (bx - ax) * k, ay + (by - ay) * k, az + (bz - az) * k])
+			t += step
+		}
+		carry = L - (t - step)
+	}
+	const n = p.length
+	const last = out[out.length - 1]
+	if (Math.hypot(last[0] - p[n - 3], last[1] - p[n - 2]) > 0.2) out.push([p[n - 3], p[n - 2], p[n - 1]])
+	return out
+}
+/**
+ * A bus's path through turns: no tighter than minR metres (a bus can't turn on the spot), and out to the left
+ * by up to `swing` metres before and through a right turn, the way a driver takes one to keep the rear wheels
+ * off the kerb. Input and output are flat x, y, z triples.
+ */
+export function shapeTurns(p, minR = 11, swing = 1.2) {
+	const pts = resample(p, 2)
+	const n = pts.length
+	if (n < 9) return p
+	const K = 3 // the circle is judged over neighbours 6 m either side
+	for (let it = 0; it < 60; it++) {
+		let moved = false
+		for (let i = K; i < n - K; i++) {
+			if (circumR(pts[i - K], pts[i], pts[i + K]) >= minR) continue
+			// pull the point towards the middle of its neighbours: corner by corner, the turn opens out
+			for (let j = Math.max(1, i - 1); j <= Math.min(n - 2, i + 1); j++) {
+				const a = pts[j - 1], b = pts[j + 1]
+				pts[j][0] = (pts[j][0] + (a[0] + b[0]) / 2) / 2
+				pts[j][1] = (pts[j][1] + (a[1] + b[1]) / 2) / 2
+			}
+			moved = true
+		}
+		if (!moved) break
+	}
+	if (swing > 0) {
+		// how sharply it turns right at each point (0..1), then the swing out ahead of and through those turns
+		const right = new Float64Array(n)
+		for (let i = K; i < n - K; i++) {
+			const a = pts[i - K], b = pts[i], c = pts[i + K]
+			const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+			if (cr < 0) right[i] = Math.max(0, Math.min(1, (25 - circumR(a, b, c)) / 10))
+		}
+		const off = new Float64Array(n)
+		for (let i = 0; i < n; i++) {
+			let m = 0
+			for (let j = Math.max(0, i - 3); j <= Math.min(n - 1, i + 9); j++) m = Math.max(m, right[j])
+			off[i] = m
+		}
+		// eased in and out over about 16 m
+		const W = 4, sm = new Float64Array(n)
+		for (let i = 0; i < n; i++) {
+			let s = 0, c = 0
+			for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) (s += off[j]), c++
+			sm[i] = (s / c) * swing
+		}
+		const moved = pts.map((q) => q.slice())
+		for (let i = 1; i < n - 1; i++) {
+			if (!sm[i]) continue
+			const dx = pts[i + 1][0] - pts[i - 1][0], dy = pts[i + 1][1] - pts[i - 1][1], L = Math.hypot(dx, dy) || 1
+			moved[i][0] += (-dy / L) * sm[i]
+			moved[i][1] += (dx / L) * sm[i]
+		}
+		return moved.flat()
+	}
+	return pts.flat()
+}
+
+// ------------------------------------------------------------------ turning round at the end of the line
+/**
+ * One path for a vehicle changing trip at a terminal: the trip it is finishing from `from` metres along `a`, the
+ * way round from a's end to the start of `b` (a curve leaving along a's last heading and arriving along b's
+ * first), then all of `b`. Null if b doesn't start near a's end. The result knows `base` (b) and `baseAt` (where
+ * b begins along it), so positions on b can be read as positions on the joined path.
+ */
+export function joinShapes(a, from, b, near = 250) {
+	const [ex, ey, ez, eh] = a.at(a.len)
+	const [sx, sy, sz, sh] = b.at(0)
+	const gap = Math.hypot(sx - ex, sy - ey)
+	if (gap > near) return null
+	const p = []
+	const i0 = a.seg(Math.max(0, from))
+	for (let i = i0; i < a.n; i++) p.push(a.X[i], a.Y[i], a.Z[i])
+	// the way round: a cubic Bézier, its handles along the two headings (a U-turn when they face apart)
+	if (gap > 2) {
+		const k = Math.max(gap * 0.6, 12)
+		const c1 = [ex + Math.cos(eh) * k, ey + Math.sin(eh) * k], c2 = [sx - Math.cos(sh) * k, sy - Math.sin(sh) * k]
+		const N = Math.max(6, Math.ceil(gap / 3) + 8)
+		for (let j = 1; j < N; j++) {
+			const t = j / N, u = 1 - t
+			const w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t
+			p.push(w0 * ex + w1 * c1[0] + w2 * c2[0] + w3 * sx, w0 * ey + w1 * c1[1] + w2 * c2[1] + w3 * sy, ez + (sz - ez) * t)
+		}
+	}
+	const pre = p.length / 3
+	for (let i = 0; i < b.n; i++) p.push(b.X[i], b.Y[i], b.Z[i])
+	const j = new Shape(b.id, { route: b.route, dir: b.dir, p })
+	j.base = b
+	j.baseAt = j.D[pre]
+	j.offset = a.D[i0]
+	return j
+}

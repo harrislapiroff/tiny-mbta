@@ -237,7 +237,7 @@ export function bus(color, L = 12.2, artic = false) {
 }
 
 // The Mattapan Line's PCC streetcar: orange below, cream above, with a trolley pole.
-export function pcc() {
+export function pcc(withPole = true) {
 	const L = 14.2, W = 2.54, H = 3.05
 	const b = new B()
 	const x0 = -L / 2, x1 = L / 2, w = W / 2, zb = 0.45
@@ -258,9 +258,10 @@ export function pcc() {
 		b.endPanel(xe, -w * 0.8, w * 0.8, zw0, zw1 + 0.05, GLASS, 0.3)
 		b.endPanel(xe, -w * 0.92, w * 0.92, zb + 0.05, zb + 1.05, ORANGE)
 	}
-	// trolley pole, trailing up and back to the wire
+	// trolley pole base, and the pole itself trailing up and back to the wire (drawn separately in the live map,
+	// where it swings to keep its shoe on the wire: see trolleyPole)
 	b.box(-0.6, 0.6, -0.25, 0.25, H, H + 0.18, TRUCK)
-	b.quad([0, -0.05, H + 0.15], [0, 0.05, H + 0.15], [-5.2, 0.05, H + 1.45], [-5.2, -0.05, H + 1.45], norm([0.24, 0, 1]), TRUCK)
+	if (withPole) b.quad([0, -0.05, H + 0.15], [0, 0.05, H + 0.15], [-5.2, 0.05, H + 1.45], [-5.2, -0.05, H + 1.45], norm([0.24, 0, 1]), TRUCK)
 	return { ...b.out(), length: L, width: W, height: H, lights: { x: L / 2 + 0.02, y: 0, z: zb + 0.75 } }
 }
 
@@ -286,6 +287,18 @@ export function section(m, xj, side) {
 	const L = side > 0 ? m.length / 2 - xj : xj + m.length / 2
 	const lights = side > 0 && m.lights ? { ...m.lights, x: m.lights.x - xj } : null
 	return { v: new Float32Array(v), i: new Uint16Array(i), length: L, width: m.width, height: m.height, lights }
+}
+
+// A trolley pole on its own: pivoting at the origin on the roof (z = 3.2), trailing back along -x to its shoe.
+export const POLE = { reach: 5.2, base: 3.2 }
+export function trolleyPole() {
+	const b = new B()
+	const z0 = POLE.base, z1 = z0 + 1.3, L = POLE.reach
+	b.quad([0, -0.05, z0], [0, 0.05, z0], [-L, 0.05, z1], [-L, -0.05, z1], norm([0.24, 0, 1]), TRUCK)
+	b.quad([0, 0.05, z0], [0, -0.05, z0], [-L, -0.05, z1], [-L, 0.05, z1], norm([-0.24, 0, -1]), TRUCK)
+	// the shoe on the wire
+	b.box(-L - 0.25, -L + 0.15, -0.08, 0.08, z1 - 0.05, z1 + 0.08, TRUCK)
+	return { ...b.out(), length: L, width: 0.2, height: z1, lights: null }
 }
 
 export const CAR = {

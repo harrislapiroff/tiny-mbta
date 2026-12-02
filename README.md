@@ -7,6 +7,9 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 - **Two tracks**: the MBTA publishes one path per line, shared by both directions. Each direction is moved onto its own track using the tracks and tunnels in the map data (`tools/data/tracks.mjs`), so trains pass instead of meeting head-on. On single track they share, as the real ones do.
 - **Tunnels** show through the city as an x-ray: dashed lines and see-through trains.
 - **Rigid bodies**: a bus steers its front axle along the lane and drags its rear axle after it, so the nose swings wide in a turn and the tail cuts in. A 60 ft Silver Line bus's trailer hangs from the joint and is dragged on its own axle, folding up to 48°. Rail cars are rigid between their trucks, and each Green Line car bends in the middle over its centre truck.
+- **Queueing and overtaking**: buses (and the trolley) going the same way in the same lane, whatever their routes, keep a gap of 1.8 m standing, more at speed, held back only by not moving forward. A bus whose positions put it beyond one standing ahead pulls out a lane to the left over 20 m, passes, and pulls back in once its tail is 7 m clear, but only on a straight with that lane clear.
+- **Turning round**: a vehicle starting its next trip at the end of the line drives round onto it (the two trips joined by the way round between them), keeping its place and speed, instead of being placed afresh.
+- **Turns a bus can drive**: bus routes are opened out to no tighter than 11 m, swinging out to the left before and through a right turn (`shapeTurns` in `src/motion.js`, applied when `buses.json` is built). The Mattapan trolley's pole pivots on its roof and keeps its shoe on the wire, swinging out across curves.
 - **Jumps**: a vehicle drawn more than 240 m behind or 120 m ahead of where its positions put it (after a silence in the feed, say) is placed afresh, fading out where it was as it fades in where it is.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it in view, held back from the middle so more of the road ahead shows. Tap a line's chip in the panel to jump to one of its trains.
 - **Turn and tilt the camera**: the turn buttons by the zoom controls, `Q`/`E`, a two-finger twist or a right-drag (or shift-drag) turn the view in 45° steps; the compass shows north and turns it back up. The *2D* button (or `T`) looks straight down for a bird's-eye map, *3D* tilts it back.
@@ -41,6 +44,7 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 | `?buses=0` | Hides buses (the panel's toggle is remembered between visits). |
 | `?clean` | Hides the panel and zoom buttons, for screenshots. |
 | `?shadows=0` | Turns off building shadows. |
+| `?flags=elastic` | A vehicle that falls behind its positions (after a silence in the feed) drives the stretch it missed, up to 7 minutes behind, instead of being placed afresh. |
 
 ### Keys
 
