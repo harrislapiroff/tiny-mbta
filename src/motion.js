@@ -262,7 +262,7 @@ export function shapeTurns(p, minR = 11, swing = 1.2) {
 		for (let i = K; i < n - K; i++) {
 			const a = pts[i - K], b = pts[i], c = pts[i + K]
 			const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
-			if (cr < 0) right[i] = Math.max(0, Math.min(1, (25 - circumR(a, b, c)) / 10))
+			if (cr < 0 && !pin[i]) right[i] = Math.max(0, Math.min(1, (25 - circumR(a, b, c)) / 10))
 		}
 		const off = new Float64Array(n)
 		for (let i = 0; i < n; i++) {
@@ -279,7 +279,7 @@ export function shapeTurns(p, minR = 11, swing = 1.2) {
 		}
 		const moved = pts.map((q) => q.slice())
 		for (let i = 1; i < n - 1; i++) {
-			if (!sm[i]) continue
+			if (!sm[i] || pin[i]) continue
 			const dx = pts[i + 1][0] - pts[i - 1][0], dy = pts[i + 1][1] - pts[i - 1][1], L = Math.hypot(dx, dy) || 1
 			moved[i][0] += (-dy / L) * sm[i]
 			moved[i][1] += (dx / L) * sm[i]
@@ -305,7 +305,10 @@ export function joinShapes(a, from, b, near = 250) {
 	const i0 = a.seg(Math.max(0, from))
 	for (let i = i0; i < a.n; i++) p.push(a.X[i], a.Y[i], a.Z[i])
 	// the way round: a cubic Bézier, its handles along the two headings (a U-turn when they face apart)
-	if (gap > 2) {
+	// (needed too where the two ends meet but face apart: otherwise it would spin round on the spot)
+	let dh = sh - eh
+	dh = Math.abs(Math.atan2(Math.sin(dh), Math.cos(dh)))
+	if (gap > 2 || dh > Math.PI / 3) {
 		const k = Math.max(gap * 0.6, 12)
 		const c1 = [ex + Math.cos(eh) * k, ey + Math.sin(eh) * k], c2 = [sx - Math.cos(sh) * k, sy - Math.sin(sh) * k]
 		const N = Math.max(6, Math.ceil(gap / 3) + 8)

@@ -314,8 +314,10 @@ function detailPlan(blk) {
 				grid.get(c).push(k)
 			}
 	})
+	// (only by what stands on the ground: parts that start higher up leave the plain building under them)
 	const covered = (x, y) =>
 		(grid.get(cellKey(Math.floor(x / G), Math.floor(y / G))) || []).some((k) => {
+			if (D[k].mh > 1) return false
 			const b = boxes[k]
 			return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inRings(x, y, D[k].rings)
 		})

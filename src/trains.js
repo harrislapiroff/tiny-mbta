@@ -647,9 +647,10 @@ export class Trains {
 				continue
 			}
 			const behind = FLAGS.has('elastic') ? PARAMS[rec.kind].vmax * ELASTIC_MAX : REPLACE_BEHIND
-			// (one held in a queue stays behind the vehicle in front, however far its positions run ahead)
-			// (but not for ever: past HELD_MAX it is placed afresh after all)
-			if (rec.solo ? (target - prev > behind && (!rec.held || target - prev > HELD_MAX)) || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
+			// (one held in a queue stays behind the vehicle in front, up to HELD_MAX behind its positions, and for a few
+			// seconds after it is let go, while it pulls away after the one in front)
+			const held = rec.heldAt !== undefined && pnow - rec.heldAt < 5000
+			if (rec.solo ? (target - prev > behind && (!held || target - prev > Math.max(HELD_MAX, behind))) || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
 				this.replace(rec, target)
 				rec.vDisp = v
 				continue
@@ -684,7 +685,6 @@ export class Trains {
 		const grid = new Map()
 		const list = []
 		for (const rec of this.vehicles.values()) {
-			rec.held = false
 			if (!rec.solo || rec.free || !rec.shape || rec.sDisp === undefined || rec.missing >= 3 || rec.off) continue
 			const [x, y, , h] = rec.shape.at(rec.sDisp)
 			const lat = this.lateral(rec, rec.sDisp)
@@ -731,7 +731,7 @@ export class Trains {
 				continue
 			}
 			if (A.sDisp > limit) {
-				A.held = true
+				A.heldAt = performance.now()
 				A.sDisp = Math.max(A.sPrev ?? A.sDisp, Math.min(A.sDisp, limit))
 				A.vDisp = (A.sDisp - (A.sPrev ?? A.sDisp)) / Math.max(dt, 1e-3)
 			}
