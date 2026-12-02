@@ -14,7 +14,7 @@ const GLASS = pal(['#9db3c4', '#a9bccb', '#8ea5b8', '#b4c2cc', '#90a8b5'])
 const WARE = pal(['#d9d5cc', '#cdc7bb', '#d3cfc6', '#c5c3be'])
 const ROOF_FLAT = pal(['#e8e5de', '#dedbd4', '#d4d2cd', '#cbcdcd', '#e2ddd2', '#c7c9cb'])
 const ROOF_PITCH = pal(['#7b818a', '#6c6661', '#8b8781', '#5e6670', '#93695a', '#77706a', '#8a8e93'])
-const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9')
+const CONCRETE = hexb('#c9c3b8'), PARAPET = hexb('#d8d3c9'), POLE = hexb('#4a4f56')
 const PLATFORM = hexb('#d7d3cb')
 
 // Lines are written as per-segment instances: a(xyz) b(xyz) along-distance packed-class, then the stretch of the
@@ -892,20 +892,42 @@ function mesh(key, lod) {
 			bridgeParts(mb, pts, half, lod, hexb(st[0] ? st[1] : st[3]), parapet, (x, y, z) => onOtherDeck(l, x, y, z))
 		}
 		if (lod > 0 && st[4] === 0 && st[2] >= 8 && !(flags & 4)) {
-			let next = 9 + hash(l * 13 + cls) * 20
+			// street lights: a pole at the kerb, staggered from side to side, with its arm reaching over the road
+			const big = st[2] > 13
+			const gap = big ? 26 : 30
+			const poleH = big ? 9 : 7.5, arm = big ? 2.2 : 1.6
+			let next = 6 + hash(l * 13 + cls) * gap
 			let dd = 0
-			let side = 1
+			let side = hash(l * 7 + 3) < 0.5 ? 1 : -1
 			for (let k = 0; k < n - 1; k++) {
 				const a = pts[k], b = pts[k + 1]
 				const L = Math.hypot(b[0] - a[0], b[1] - a[1])
 				if (L < 1e-3) continue
 				while (next < dd + L) {
-					const t = (next - dd) / L
-					const nx = (b[1] - a[1]) / L, ny = -(b[0] - a[0]) / L
-					const off = (st[0] ? st[2] / 2 + 0.8 : st[2] / 2) * side
-					glows.push(a[0] + (b[0] - a[0]) * t + nx * off, a[1] + (b[1] - a[1]) * t + ny * off, a[2] + (b[2] - a[2]) * t, st[2] > 13 ? 1 : 0)
-					side = -side
-					next += st[2] > 13 ? 24 : 28
+					// not in the middle of a junction
+					const inJunction = J && J.some((j) => Math.abs(j.d - next) < j.sb + 1.5)
+					if (!inJunction) {
+						const t = (next - dd) / L
+						const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L
+						const nx = uy * side, ny = -ux * side
+						const off = st[0] ? st[2] / 2 + 0.7 : st[2] / 2 + 0.3
+						const px = a[0] + (b[0] - a[0]) * t + nx * off, py = a[1] + (b[1] - a[1]) * t + ny * off
+						const z = a[2] + (b[2] - a[2]) * t
+						// a box centred on (cx, cy), half-length hl along (dx, dy), half-width hw across it
+						const box = (cx, cy, dx, dy, hl, hw, z0, z1) => {
+							const ex = -dy, ey = dx
+							mb.prism([[cx - dx * hl - ex * hw, cy - dy * hl - ey * hw], [cx + dx * hl - ex * hw, cy + dy * hl - ey * hw], [cx + dx * hl + ex * hw, cy + dy * hl + ey * hw], [cx - dx * hl + ex * hw, cy - dy * hl + ey * hw]], z0, z1, 0, POLE, 0)
+						}
+						box(px, py, ux, uy, 0.11, 0.11, z, z + poleH)
+						// the arm reaches out over the road (-n), with the lamp housing at its end
+						box(px - nx * arm / 2, py - ny * arm / 2, -nx, -ny, arm / 2, 0.06, z + poleH - 0.12, z + poleH)
+						const hx = px - nx * arm, hy = py - ny * arm
+						box(hx - nx * 0.15, hy - ny * 0.15, -nx, -ny, 0.4, 0.2, z + poleH - 0.28, z + poleH + 0.03)
+						// light: under the lamp, its height above the ground
+						glows.push(hx - nx * 0.15, hy - ny * 0.15, z, poleH - 0.3)
+						side = -side
+					}
+					next += inJunction ? 4 : gap
 				}
 				dd += L
 			}

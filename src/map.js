@@ -664,11 +664,15 @@ export class MapRenderer {
 			gl.enable(gl.BLEND)
 			gl.blendFunc(gl.ONE, gl.ONE)
 			gl.depthMask(false)
-			for (const b of blocks) {
-				if (!b.g.nGlow) continue
-				setCommon(prog, b)
-				gl.bindVertexArray(b.g.glows)
-				gl.drawArrays(gl.POINTS, 0, b.g.nGlow)
+			// pools of light on the ground, then the lamps themselves (once they are a few pixels across)
+			for (let part = 0; part < (ppm > 1.5 ? 2 : 1); part++) {
+				gl.uniform1i(prog.u.uPart, part)
+				for (const b of blocks) {
+					if (!b.g.nGlow) continue
+					setCommon(prog, b)
+					gl.bindVertexArray(b.g.glows)
+					gl.drawArrays(gl.POINTS, 0, b.g.nGlow)
+				}
 			}
 			gl.depthMask(true)
 			gl.disable(gl.BLEND)
