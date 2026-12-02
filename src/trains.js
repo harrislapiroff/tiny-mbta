@@ -698,43 +698,63 @@ export class Trains {
 			const ci = Math.floor(e.x / G), cj = Math.floor(e.y / G)
 			for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const o of grid.get(i * 4096 + j) || []) if (o !== e) f(o)
 		}
+		// the nearest vehicle ahead in A's own lane, and how far A may go behind it
+		// (from: how far back a tail still counts as ahead; A's own centre, or its tail while it is passing)
+		const ahead = (e, A, from = A.sDisp) => {
+			const ux = Math.cos(e.h), uy = Math.sin(e.h)
+			let limit = Infinity, lead = null
+			near(e, (o) => {
+				if (o.rec === A.overtake?.other) return
+				let dh = Math.atan2(Math.sin(o.h - e.h), Math.cos(o.h - e.h))
+				if (Math.abs(dh) > 0.6 || (o.x - e.x) * ux + (o.y - e.y) * uy <= from - A.sDisp) return
+				// the other's tail, on our path?
+				const tx = o.x - Math.cos(o.h) * (o.len / 2), ty = o.y - Math.sin(o.h) * (o.len / 2)
+				const r = A.shape.snap(tx, ty, from + 30, 60 + A.sDisp - from)
+				if (r.d > 1.8 || r.s <= from) return
+				const l = r.s - e.len / 2 - (GAP + (A.vDisp || 0) * HEADWAY)
+				if (l < limit) (limit = l), (lead = o)
+			})
+			return { limit, lead }
+		}
+		const hold = (A, limit) => {
+			if (A.sDisp <= limit) return
+			A.heldAt = performance.now()
+			A.sDisp = Math.max(A.sPrev ?? A.sDisp, Math.min(A.sDisp, limit))
+			A.vDisp = (A.sDisp - (A.sPrev ?? A.sDisp)) / Math.max(dt, 1e-3)
+		}
 		for (const e of list) {
 			const A = e.rec
 			const ot = A.overtake
 			if (ot) {
-				// pulling back in once clear of the one it passed (or if that one has gone)
 				const B = ot.other
 				if (ot.back === undefined) {
+					// clear of the one it is passing (or that one has gone)?
 					const bS = B.shape && B.sDisp !== undefined ? A.shape.snap(...B.shape.at(B.sDisp + CAR[B.model].len / 2).slice(0, 2), A.sDisp, 80) : null
-					if (!bS || bS.d > LANE + 2 || A.sDisp - e.len / 2 > bS.s + CLEAR || B.missing >= 3) ot.back = Math.max(A.sDisp, ot.s0 + PULL)
-				} else if (A.sDisp > ot.back + PULL) A.overtake = null
+					if (!bS || bS.d > LANE + 2 || A.sDisp - e.len / 2 > bS.s + CLEAR || B.missing >= 3) {
+						// another standing close in front of it, or alongside (its nose not CLEAR behind A's tail, for
+						// the longest bus): pass that one too; otherwise pull back in
+						const { limit, lead } = ahead(e, A, A.sDisp - e.len / 2 - CAR.SL.len - CLEAR)
+						if (lead && limit - A.sDisp < PULL && (lead.rec.vDisp || 0) < 0.5) ot.other = lead.rec
+						else ot.back = Math.max(A.sDisp, ot.s0 + (ot.pull || PULL))
+					}
+				} else {
+					// pulling back in: behind whatever is in the lane ahead
+					hold(A, ahead(e, A).limit)
+					if (A.sDisp > ot.back + PULL) A.overtake = null
+				}
 				continue
 			}
-			const ux = Math.cos(e.h), uy = Math.sin(e.h)
-			let limit = Infinity, lead = null
-			near(e, (o) => {
-				let dh = Math.atan2(Math.sin(o.h - e.h), Math.cos(o.h - e.h))
-				if (Math.abs(dh) > 0.6 || (o.x - e.x) * ux + (o.y - e.y) * uy <= 0) return
-				// the other's tail, on our path?
-				const tx = o.x - Math.cos(o.h) * (o.len / 2), ty = o.y - Math.sin(o.h) * (o.len / 2)
-				const r = A.shape.snap(tx, ty, A.sDisp + 30, 60)
-				if (r.d > 1.8 || r.s <= A.sDisp) return
-				const l = r.s - e.len / 2 - (GAP + (A.vDisp || 0) * HEADWAY)
-				if (l < limit) (limit = l), (lead = o)
-			})
+			const { limit, lead } = ahead(e, A)
 			if (!lead) continue
-			// its positions put it beyond the one standing ahead: overtake, if it can
+			// its positions put it beyond the one standing ahead: overtake, if it can, pulling out sharply enough to be
+			// clear of it by the time it gets there (the trolley keeps to its rails, and waits)
 			const B = lead.rec
-			// (the trolley keeps to its rails: it waits)
-			if (CAR[A.model].front !== undefined && (B.vDisp || 0) < 0.5 && A.sTarget > limit + lead.len + e.len + GAP && this.canOvertake(A, e, grid, near)) {
-				A.overtake = { other: B, s0: A.sDisp }
+			const room = limit - A.sDisp + GAP
+			if (CAR[A.model].front !== undefined && (B.vDisp || 0) < 0.5 && room >= 4 && A.sTarget > limit + lead.len + e.len + GAP && this.canOvertake(A, e, grid, near)) {
+				A.overtake = { other: B, s0: A.sDisp, pull: Math.min(PULL, room / 0.75) }
 				continue
 			}
-			if (A.sDisp > limit) {
-				A.heldAt = performance.now()
-				A.sDisp = Math.max(A.sPrev ?? A.sDisp, Math.min(A.sDisp, limit))
-				A.vDisp = (A.sDisp - (A.sPrev ?? A.sDisp)) / Math.max(dt, 1e-3)
-			}
+			hold(A, limit)
 		}
 	}
 	// Room to overtake: a straight for the next 60 m, not near the end of the route, and nothing in the lane to the
@@ -762,7 +782,7 @@ export class Trains {
 		const ot = rec.overtake
 		if (!ot) return 0
 		const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t))
-		const out = ease((s - ot.s0) / PULL)
+		const out = ease((s - ot.s0) / (ot.pull || PULL))
 		return LANE * (ot.back === undefined ? out : Math.min(out, 1 - ease((s - ot.back) / PULL)))
 	}
 

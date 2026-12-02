@@ -15,7 +15,8 @@ python3 $T/dec_tiles.py > /dev/null                       # tiles.bin.gz -> tile
 python3 $T/process.py                                     # stage 1: project and classify
 python3 $T/stage2.py                                      # stage 2: dissolve, heights, bridges, tunnels
 python3 $T/stage3.py                                      # stage 3: chunk and encode -> public/map
-node $T/buildings_detail.mjs                              # OSM building parts and roof shapes -> public/map/d_*.bin
+# (optional: without Overpass the map is built with plain buildings only)
+node $T/buildings_detail.mjs || echo 'buildings_detail: skipped (no detailed buildings)'  # OSM building parts and roof shapes -> public/map/d_*.bin
 python3 $T/transit.py                                     # rail shapes, stops, height profiles -> public/transit.json
 cd ..
 node tools/data/tracks.mjs                                # which track each direction runs on
