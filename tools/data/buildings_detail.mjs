@@ -126,7 +126,8 @@ for (const [k, items] of blocks) {
 		f.groupK = firstOf.get(f.group)
 	})
 	const m = meta.get(k)
-	m.d = items.filter((x) => !x.cover).length
+	// (blocks holding only outlines from their neighbours count too: their region's file must still be loaded)
+	m.d = items.length
 	for (const { f, cover } of items) {
 		if (cover) continue
 		for (const [x, y] of f.rings[0]) {

@@ -161,7 +161,7 @@ export function drive(D, T, o) {
 	// fast enough on average to have kept moving
 	if (D / T >= cruise * 0.7) return [{ T, D, prof: profile(D, T, v0, a, vmax, v1) }]
 	// otherwise: drive at a brisk pace, ending at rest, and stand for the rest of the time
-	const start = standFirst ? 0 : v0
+	const start = standFirst && v0 < 1 ? 0 : v0
 	const td = Math.min(T, quickest(D, start, 0, a, Math.min(vmax, cruise)))
 	const run = { T: td, D, prof: profile(D, td, start, a, vmax, 0) }
 	const stand = { T: T - td, stand: true }

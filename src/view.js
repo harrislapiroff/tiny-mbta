@@ -293,8 +293,9 @@ export class View {
 		const c = this.fogCut
 		// already on its way in: it will move to wherever the vehicle is by then
 		if (c && !c.moved) return
-		// lifting: come back in from as thick as it is now
-		this.fogCut = { t0: now - this.fogAlpha(now) * FOG_IN, moved: false }
+		// (resuming from the fog as thick as it is now: the inverse of the ease in fogAlpha)
+		const a = this.fogAlpha(now)
+		this.fogCut = { t0: now - (0.5 - Math.sin(Math.asin(1 - 2 * a) / 3)) * FOG_IN, moved: false }
 	}
 	/** How thick the fog of a cut is, 0 to 1. */
 	fogAlpha(now) {

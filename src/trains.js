@@ -347,6 +347,8 @@ export class Trains {
 		if (track !== shape) {
 			if (rec.shape !== track) {
 				rec.sDisp -= track.offset
+				rec.sPrev = rec.sDisp
+				rec.overtake = null
 				rec.shape = track
 			}
 		} else if (!same) {
@@ -394,7 +396,7 @@ export class Trains {
 		const segs = []
 		let t = now, s0 = rec.sDisp
 		for (const p of parts) {
-			const s1 = p.stand ? s0 : Math.min(shape.len, s0 + p.D)
+			const s1 = p.stand ? s0 : Math.min(rec.shape.len, s0 + p.D)
 			segs.push(p.stand ? { t0: t, t1: t + p.T * 1000, s0, s1, dwell: true } : { t0: t, t1: t + p.T * 1000, s0, s1, prof: p.prof })
 			t += p.T * 1000
 			s0 = s1
@@ -414,6 +416,9 @@ export class Trains {
 		rec.vDisp = 0
 		rec.rig = null
 		rec.alpha = 0
+		// (and forget the queue: where it was, and any overtaking)
+		rec.sPrev = s
+		rec.overtake = null
 	}
 	// With no shape to follow, glide in a straight line between reports instead.
 	placeFree(rec) {
@@ -632,7 +637,7 @@ export class Trains {
 				continue
 			}
 			const behind = FLAGS.has('elastic') ? PARAMS[rec.kind].vmax * ELASTIC_MAX : REPLACE_BEHIND
-			if (target - prev > behind || prev - target > REPLACE_AHEAD) {
+			if (rec.solo ? target - prev > behind || prev - target > REPLACE_AHEAD : Math.abs(target - prev) > 500) {
 				this.replace(rec, target)
 				rec.vDisp = v
 				continue
@@ -820,6 +825,15 @@ export class Trains {
 					{ model: 'SLr', x: g.J[0], y: g.J[1], z, h: g.h2, ht: g.h2, pitch, lead: false, tail: false, len: rl, sec: -1, tracked: true },
 				]
 			}
+			if (rec.model === 'SL') {
+				// (not steered yet: both halves straight along the route, hung from the joint)
+				const [jx, jy] = sh.at(rec.sDisp + spec.joint)
+				const fl = this.meshes.SLf.model.length, rl = this.meshes.SLr.model.length
+				return [
+					{ model: 'SLf', x: jx, y: jy, z, h, ht: h, pitch, lead: true, tail: false, len: fl, sec: 1, tracked: true },
+					{ model: 'SLr', x: jx, y: jy, z, h, ht: h, pitch, lead: false, tail: false, len: rl, sec: -1, tracked: true },
+				]
+			}
 			if (rec.model === 'Bus' && g?.c) return [{ model: 'Bus', x: g.c[0], y: g.c[1], z, h: g.h1, ht: g.h1, pitch, lead: true, tail: false, len: spec.len, tracked: true }]
 			// (the trolley: a rigid chord between its trucks)
 			const [tx, ty, , th] = TRUCKS[rec.model] ? sh.pose(rec.sDisp, spec.len * TRUCKS[rec.model]) : [x, y, z, h]
@@ -870,7 +884,7 @@ export class Trains {
 				const common = { x: jx, y: jy, z, tracked: true, len: len / 2 }
 				if (!flip) {
 					cars.push({ ...common, model: kind + 'F', h: hF, ht: hF, pitch: pF, sec: 1, lead: i === 0, tail: false })
-					cars.push({ ...common, model: kind + 'R', h: hR, ht: hR, pitch: pR, sec: -1, lead: false, tail: false })
+					cars.push({ ...common, model: kind + 'R', h: hR, ht: hR, pitch: pR, sec: -1, lead: false, tail: i === n - 1 })
 				} else {
 					cars.push({ ...common, model: kind + 'R', h: hF + Math.PI, ht: hF, pitch: -pF, sec: -1, lead: false, tail: false })
 					cars.push({ ...common, model: kind + 'F', h: hR + Math.PI, ht: hR, pitch: -pR, sec: 1, lead: false, tail: true })

@@ -79,7 +79,9 @@ export class MapRenderer {
 				return res.arrayBuffer()
 			})
 		// the detailed buildings (OSM building parts) come in a file of their own beside the region's
-		Promise.all([get(r.name), r.detail ? get(`d_${r.name}`) : null])
+		// (optional: without it the region still loads, with plain buildings)
+		const detail = r.detail ? get(`d_${r.name}`).catch((e) => (console.warn('detail', r.name, e), null)) : null
+		Promise.all([get(r.name), detail])
 			.then(([buf, dbuf]) => {
 				r.worker.postMessage({ type: 'region', id: r.name, buf, dbuf }, dbuf ? [buf, dbuf] : [buf])
 			})

@@ -285,7 +285,8 @@ export function section(m, xj, side) {
 		for (let k = 0; k < 6; k++) i.push(m.i[q * 6 + k] - q * 4 + base)
 	}
 	const L = side > 0 ? m.length / 2 - xj : xj + m.length / 2
-	const lights = side > 0 && m.lights ? { ...m.lights, x: m.lights.x - xj } : null
+	// (the rear section carries the cab-end lights at its own end, for a tail)
+	const lights = m.lights ? { ...m.lights, x: side > 0 ? m.lights.x - xj : -m.lights.x - xj } : null
 	return { v: new Float32Array(v), i: new Uint16Array(i), length: L, width: m.width, height: m.height, lights }
 }
 
