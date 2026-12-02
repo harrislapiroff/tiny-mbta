@@ -363,6 +363,10 @@ export class Trains {
 				const q = shape.snap(rec.fx, rec.fy, r.s, 600)
 				if (q.d < ON_ROUTE && q.s <= r.s) s = q.s
 			}
+			// (from another shape, somewhere else entirely: it fades across, as any jump does)
+			const was = prev && rec.sDisp !== undefined ? prev.at(rec.sDisp) : null
+			const to = shape.at(s)
+			if (was && Math.hypot(was[0] - to[0], was[1] - to[1]) > 60) this.replace(rec, s, shape)
 			rec.sDisp = s
 			rec.free = false
 			rec.glide = null
@@ -411,14 +415,16 @@ export class Trains {
 		rec.segs = segs
 	}
 	// Place a vehicle afresh at s along its shape: it fades out where it was drawn while it fades in there.
-	replace(rec, s) {
+	// (onto another shape, if given)
+	replace(rec, s, shape = rec.shape) {
 		const from = rec.shape && rec.sDisp !== undefined ? this.position(rec) : null
 		if (from && rec.alpha > 0.05) {
 			const cars = this.consist(rec)
 			if (cars.length) this.fading.push({ cars, alpha: rec.alpha, rec })
 		}
 		// (listeners: the camera, when it is following this vehicle)
-		if (from && rec.shape) this.onReplace?.(rec, from, rec.shape.at(s))
+		if (from && shape) this.onReplace?.(rec, from, shape.at(s))
+		rec.shape = shape
 		rec.sDisp = s
 		rec.vDisp = 0
 		rec.rig = null

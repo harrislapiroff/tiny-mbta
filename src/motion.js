@@ -163,7 +163,9 @@ export function quickest(D, v0, v1, a, vmax) {
 // o: { a, vmax, cruise (a brisk pace), v0 (its speed now), v1 (its speed at the end, if still moving), standFirst }
 export function drive(D, T, o) {
 	const { a, vmax, cruise, v0 = 0, v1 = 0, standFirst = false } = o
-	if (D < 1.5) return [{ T, stand: true }]
+	// at speed with (almost) nowhere to go (it ran on past the report): brake hard, a little past it, then stand
+	if (D < 1.5 && v0 > 1) D = Math.max(D, (v0 * v0) / (4 * a))
+	else if (D < 1.5) return [{ T, stand: true }]
 	// too fast to stop (or slow to v1) in the distance at the usual rate: brake harder, then stand
 	if (v0 * v0 - v1 * v1 > 2 * a * D) {
 		const prof = braking(D, v0, v1)
@@ -230,12 +232,22 @@ export function shapeTurns(p, minR = 11, swing = 1.2) {
 	const n = pts.length
 	if (n < 9) return p
 	const K = 3 // the circle is judged over neighbours 6 m either side
+	// a turn back on itself (the end of a spur, a U-turn between lanes) can't be opened out to minR: smoothing would
+	// only pull its tip back, short of the end, so it is left as it is
+	const pin = new Uint8Array(n)
+	for (let i = K; i < n - K; i++) {
+		const a = pts[i - K], b = pts[i], c = pts[i + K]
+		let t = Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.atan2(b[1] - a[1], b[0] - a[0])
+		t = Math.abs(Math.atan2(Math.sin(t), Math.cos(t)))
+		if (t > (135 * Math.PI) / 180) for (let j = i - K; j <= i + K; j++) pin[j] = 1
+	}
 	for (let it = 0; it < 60; it++) {
 		let moved = false
 		for (let i = K; i < n - K; i++) {
-			if (circumR(pts[i - K], pts[i], pts[i + K]) >= minR) continue
+			if (pin[i] || circumR(pts[i - K], pts[i], pts[i + K]) >= minR) continue
 			// pull the point towards the middle of its neighbours: corner by corner, the turn opens out
 			for (let j = Math.max(1, i - 1); j <= Math.min(n - 2, i + 1); j++) {
+				if (pin[j]) continue
 				const a = pts[j - 1], b = pts[j + 1]
 				pts[j][0] = (pts[j][0] + (a[0] + b[0]) / 2) / 2
 				pts[j][1] = (pts[j][1] + (a[1] + b[1]) / 2) / 2

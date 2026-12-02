@@ -1,7 +1,7 @@
 // Builds GPU-ready geometry for one map block. Runs in a worker so meshing never stalls a frame.
 import earcut from 'earcut'
 import { LINE_CLASSES, LINE_STYLE, LINE_MARKING, JUNCTION_ROADS } from './config.js'
-import { signedArea, minRect, roofModel, roofPieces, wallTop, roofHeight, onion, coverage, inRings, centroid } from './roofs.js'
+import { signedArea, minRect, roofModel, roofPieces, wallTop, roofHeight, onion, onionBase, coverage, inRings, centroid } from './roofs.js'
 import { decode } from './detail.js'
 
 const Q = 0.25 // metres per stored unit
@@ -1225,6 +1225,11 @@ function mesh(key, lod) {
 				const f = blk.detail[k]
 				const top = detailed(mb, f, det.heights[k], (Math.imul(f.seed + 1, 2246822519) ^ 0x5bd1e995) >>> 0)
 				for (const [x, y] of f.rings[0]) grow(bb, x, y, 2, top + 2)
+				// (an onion dome bulges past its footprint)
+				if (f.shape === 5) {
+					const o = onionBase(f.rings[0]), R = o.r * 1.2 + 2
+					for (const [dx, dy] of [[-R, -R], [R, R]]) grow(bb, o.cx + dx, o.cy + dy, 0, top + 2)
+				}
 			}
 			if (mb.ni > start) mranges.push([start, mb.ni - start, bb])
 		})

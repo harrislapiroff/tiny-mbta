@@ -193,3 +193,17 @@ test('drive brakes harder, continuously, when it came up too fast to stop at the
 	assert.equal(profileAt(run.prof, run.T)[0], 10)
 	assert.ok(parts[1].stand && Math.abs(parts[0].T + parts[1].T - 8) < 1e-9)
 })
+
+test('shapeTurns leaves the tip of a spur where it is', () => {
+	const out = shapeTurns([0, 0, 0, 200, 0, 0, 200, -3, 0, 0, -3, 0], 12, 2.0)
+	let maxX = -Infinity
+	for (let i = 0; i < out.length; i += 3) maxX = Math.max(maxX, out[i])
+	assert.ok(maxX > 199, `reaches ${maxX}`)
+})
+
+test('drive brakes a moving vehicle with nowhere to go, rather than stopping it dead', () => {
+	const parts = drive(0, 10, { a: 1.2, vmax: 13.5, cruise: 9, v0: 10, v1: 0 })
+	assert.ok(!parts[0].stand && parts[0].D > 0)
+	assert.ok(Math.abs(profileAt(parts[0].prof, 0.001)[1] - 10) < 0.05)
+	assert.ok(parts[1].stand)
+})
