@@ -121,6 +121,11 @@ export function profile(D, T, v0, a, vmax, v1 = 0) {
 	if (got < 0 || D - got > Math.max(0.5, D * 0.001)) return { D, T, v0, v1, vc: D / T, a, lin: true }
 	return { D, T, v0, v1, vc, a, t1: Math.abs(vc - v0) / a, t3: Math.abs(vc - v1) / a }
 }
+/** A steady brake from v0 to v1 over D metres (harder than usual: for a vehicle that came up too fast). */
+export function braking(D, v0, v1 = 0) {
+	const T = (2 * D) / Math.max(v0 + v1, 0.1)
+	return { D, T, v0, v1, vc: v1, a: (v0 - v1) / T, t1: T, t3: 0 }
+}
 export function profileAt(p, t) {
 	if (t <= 0) return [0, p.v0]
 	if (t >= p.T) return [p.D, p.v1 ?? 0]
@@ -141,6 +146,8 @@ export function profileAt(p, t) {
 }
 // The shortest time to drive D metres from v0 to v1 with acceleration a and a top speed of vmax.
 export function quickest(D, v0, v1, a, vmax) {
+	// too fast to brake to v1 within D at the usual rate: braking harder, all the way
+	if (v0 * v0 - v1 * v1 > 2 * a * D) return (2 * D) / Math.max(v0 + v1, 0.1)
 	// peak speed if it never cruises: accelerate from v0 and brake to v1 over D
 	const vp = Math.sqrt(Math.max(0, (2 * a * D + v0 * v0 + v1 * v1) / 2))
 	if (vp <= vmax) return Math.max(0, (vp - v0) / a) + Math.max(0, (vp - v1) / a) || D / Math.max(v0, v1, 0.1)
@@ -156,6 +163,11 @@ export function quickest(D, v0, v1, a, vmax) {
 export function drive(D, T, o) {
 	const { a, vmax, cruise, v0 = 0, v1 = 0, standFirst = false } = o
 	if (D < 1.5) return [{ T, stand: true }]
+	// too fast to stop (or slow to v1) in the distance at the usual rate: brake harder, then stand
+	if (v0 * v0 - v1 * v1 > 2 * a * D) {
+		const prof = braking(D, v0, v1)
+		return T - prof.T > 0.3 && v1 === 0 ? [{ T: prof.T, D, prof }, { T: T - prof.T, stand: true }] : [{ T: prof.T, D, prof }]
+	}
 	const tq = quickest(D, v0, v1, a, vmax)
 	if (tq >= T) return [{ T: tq, D, prof: profile(D, tq, v0, a, vmax, v1) }]
 	// fast enough on average to have kept moving

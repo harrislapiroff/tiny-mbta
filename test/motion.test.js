@@ -176,3 +176,20 @@ test('shapeTurns opens a right-angle corner to a bus turning circle and swings o
 	// and still ends where it ended
 	assert.deepEqual(pts[pts.length - 1], [60, -60])
 })
+
+test('drive brakes harder, continuously, when it came up too fast to stop at the usual rate', () => {
+	const parts = drive(10, 8, { a: 1.2, vmax: 13.5, cruise: 9, v0: 13, v1: 0 })
+	const run = parts[0]
+	assert.ok(!run.stand)
+	assert.ok(Math.abs(run.T - 20 / 13) < 1e-9)
+	// starts at its speed, slows steadily, ends at rest at the distance
+	assert.ok(Math.abs(profileAt(run.prof, 0.001)[1] - 13) < 0.05)
+	let last = Infinity
+	for (let t = 0; t <= run.T; t += run.T / 20) {
+		const [, v] = profileAt(run.prof, t)
+		assert.ok(v <= last + 1e-9 && v >= -1e-9)
+		last = v
+	}
+	assert.equal(profileAt(run.prof, run.T)[0], 10)
+	assert.ok(parts[1].stand && Math.abs(parts[0].T + parts[1].T - 8) < 1e-9)
+})

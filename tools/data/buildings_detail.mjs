@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { project, unproject } from '../../src/config.js'
 import { features } from './osm_detail.mjs'
 import { encode } from '../../src/detail.js'
+import { roofModel, roofHeight } from '../../src/roofs.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const MAP = join(ROOT, 'public', 'map')
@@ -136,7 +137,14 @@ for (const [k, items] of blocks) {
 			m.bb[2] = Math.max(m.bb[2], Math.ceil(x))
 			m.bb[3] = Math.max(m.bb[3], Math.ceil(y))
 		}
-		m.bb[4] = Math.max(m.bb[4], Math.ceil(f.h + (f.levelsOnly ? f.roofH || 6 : 0)))
+		// (heights in storeys stop at the eaves: the roof goes on top, as tall as the mesher will make it)
+		let roof = 0
+		if (f.levelsOnly && f.shape) {
+			const outer = f.rings[0]
+			const model = f.shape !== 5 ? roofModel(outer, f.shape, f.dir, f.across) : null
+			roof = f.roofH || roofHeight(f.shape, model, f.h + (f.h - f.mh), f.mh, outer, f.isPart)
+		}
+		m.bb[4] = Math.max(m.bb[4], Math.ceil(f.h + roof))
 	}
 	const r = m.r
 	if (!regions.has(r)) regions.set(r, [])

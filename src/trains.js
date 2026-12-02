@@ -347,6 +347,8 @@ export class Trains {
 		if (track !== shape) {
 			if (rec.shape !== track) {
 				rec.sDisp -= track.offset
+				// (its plan, too, measured along the joined path now)
+				if (rec.segs) for (const g of rec.segs) (g.s0 -= track.offset), (g.s1 -= track.offset)
 				rec.sPrev = rec.sDisp
 				rec.overtake = null
 				rec.shape = track
@@ -707,7 +709,8 @@ export class Trains {
 			if (!lead) continue
 			// its positions put it beyond the one standing ahead: overtake, if it can
 			const B = lead.rec
-			if ((B.vDisp || 0) < 0.5 && A.sTarget > limit + lead.len + e.len + GAP && this.canOvertake(A, e, grid, near)) {
+			// (the trolley keeps to its rails: it waits)
+			if (CAR[A.model].front !== undefined && (B.vDisp || 0) < 0.5 && A.sTarget > limit + lead.len + e.len + GAP && this.canOvertake(A, e, grid, near)) {
 				A.overtake = { other: B, s0: A.sDisp }
 				continue
 			}
@@ -1230,16 +1233,17 @@ void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = dot(p, p); if (r > 1.
 				gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0, n)
 			}
 		}
-		// solid cars, depth-tested against the map (so buildings and the ground hide them)
 		gl.enable(gl.BLEND)
 		gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-		drawSet('data', 'count')
-		// the selected vehicle where buildings or trees hide it: only where the depth already there is nearer
+		// the selected vehicle where buildings or trees hide it: only where the map's depth is nearer. Drawn before
+		// the solid cars, so where nothing hides it the solid car covers it (its own inner parts don't show through).
 		gl.depthFunc(gl.GREATER)
 		gl.depthMask(false)
 		drawSet('hdata', 'hcount')
 		gl.depthFunc(gl.LEQUAL)
 		gl.depthMask(true)
+		// solid cars, depth-tested against the map (so buildings and the ground hide them)
+		drawSet('data', 'count')
 		// x-ray for trains in tunnels
 		gl.disable(gl.CULL_FACE)
 		gl.disable(gl.DEPTH_TEST)
