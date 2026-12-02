@@ -12,6 +12,7 @@ A tiny, live Boston. Every MBTA subway (Red, Orange, Blue), Green Line and Commu
 - **Turns a bus can drive**: bus routes are opened out to no tighter than 12 m, swinging out up to 2 m to the left before and through a right turn (`shapeTurns` in `src/motion.js`, applied when `buses.json` is built). The Mattapan trolley's pole pivots on its roof and keeps its shoe on the wire, swinging out across curves.
 - **Jumps**: a vehicle drawn more than 240 m behind or 120 m ahead of where its positions put it (after a silence in the feed, say) is placed afresh, fading out where it was as it fades in where it is.
 - **Tap a train** for its destination, next stops with times, car numbers and crowding, and a turntable view of the car. The follow button keeps it in view, held back from the middle so more of the road ahead shows. Tap a line's chip in the panel to jump to one of its trains.
+- **Which way**: each label carries a small fan pointing the way the vehicle is going. A followed vehicle's next 400 m of route is painted on the street as a translucent ribbon in its line's colour, with a mark at each stop along it (trains and the trolley only: the bus stops' positions aren't in the data), and its label fades away close in, where the vehicle speaks for itself. If a followed vehicle is put down somewhere else entirely (its reports placed it far from where it was drawn), the view fogs over, moves under the fog and clears on the vehicle in its new place, rather than sweeping across the map.
 - **Turn and tilt the camera**: the turn buttons by the zoom controls, `Q`/`E`, a two-finger twist or a right-drag (or shift-drag) turn the view in 45° steps; the compass shows north and turns it back up. The *2D* button (or `T`) looks straight down for a bird's-eye map, *3D* tilts it back.
 - **Day and night** follow the real sun over Boston: lit windows, headlights and street lights after dark (poles along the main streets, each lighting a pool of road below it). Try `?sky=day`, `?sky=dusk` or `?sky=night`.
 
@@ -45,6 +46,7 @@ The page calls `https://api-v3.mbta.com` directly from the browser (CORS is open
 | `?clean` | Hides the panel and zoom buttons, for screenshots. |
 | `?shadows=0` | Turns off building shadows. |
 | `?flags=elastic` | A vehicle that falls behind its positions (after a silence in the feed) drives the stretch it missed, up to 7 minutes behind, instead of being placed afresh. |
+| `?peek=0` | Turns off the ribbon showing the road ahead of a followed vehicle. |
 
 ### Keys
 

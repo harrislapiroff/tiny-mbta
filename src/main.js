@@ -86,6 +86,15 @@ async function boot() {
 	if (params.has('clean')) for (const id of ['hud', 'zoom', 'camera', 'panel-toggle']) document.getElementById(id).style.display = 'none'
 	overlay = new Overlay(document.getElementById('labels'), trains)
 	ui = new UI(trains, view)
+	// the road ahead of the followed vehicle (?peek=0 turns it off)
+	overlay.peek = params.get('peek') !== '0'
+	// a followed vehicle put down somewhere else entirely: cut to it under fog rather than sweep the map past
+	trains.onReplace = (rec, from, to) => {
+		if (rec.id !== trains.selected || !view.follow || !opened) return
+		const [ax, ay] = view.worldToScreen(from[0], from[1], Math.max(0, from[2] || 0))
+		const [bx, by] = view.worldToScreen(to[0], to[1], Math.max(0, to[2] || 0))
+		if (Math.hypot(bx - ax, by - ay) > Math.max(view.W, view.H)) view.cut()
+	}
 	view.attach((x, y) => pick(x, y, true))
 	view.hover = (x, y) => canvas.classList.toggle('clickable', !!pick(x, y, false))
 	document.getElementById('zoom-in').onclick = () => view.animateTo(view.cu, view.cv, view.scale * 1.8, 350)
@@ -194,11 +203,15 @@ function loop(now) {
 	gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
 	// spend more of the frame on tiles while the cover is up or the view is still
 	const moving = view.dragging || view.zoomAnim || view.vel[0] || view.vel[1] || view.follow || view.turning || now - (view.touched || 0) < 250
-	const budget = !opened ? 40 : moving ? 3 : 6
-	const pending = map.draw(view, budget, !opened ? 64 : moving ? (map.mobile ? 1 : 2) : 4)
+	// (and under the fog of a cut, which has the new place's tiles to draw before it lifts)
+	const covered = !opened || view.fogAlpha(now) >= 1
+	const budget = covered ? 40 : moving ? 3 : 6
+	const pending = map.draw(view, budget, covered ? 64 : moving ? (map.mobile ? 1 : 2) : 4)
+	view.mapBusy = pending > 0
 	trains.update(dt)
 	const screen = trains.draw(view, map.bounds)
 	overlay.resize(view)
+	overlay.followed = view.follow && ui.following ? trains.selected : null
 	overlay.draw(view, screen)
 	if (!opened && !params.has('hold') && now - bootAt > 1200 && ((pending === 0 && (trains.status.ok || trains.status.error)) || now - bootAt > 20000)) open()
 	fpsN++

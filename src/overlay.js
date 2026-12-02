@@ -1,5 +1,6 @@
 // Flat things drawn over the map on a 2D canvas: line routes (fading out as the real tracks become visible),
-// tunnels as dashed x-ray lines, station names and train labels.
+// tunnels as dashed x-ray lines, station names and train labels, the road ahead of the followed vehicle, and the
+// fog drawn across a cut.
 import { kindOf, busName } from './config.js'
 import { plane } from './camera.js'
 
@@ -8,6 +9,12 @@ export class Overlay {
 		this.c = canvas
 		this.ctx = canvas.getContext('2d')
 		this.trains = trains
+		this.followed = null // the vehicle the camera follows (set by main.js)
+		this.peek = true // paint the road ahead of it
+		this.peekA = 0 // the ribbon's fade, in and out with the selection
+		this.peekRec = null
+		this.badgeA = 1 // the followed vehicle's badge, which fades away close in
+		this.t = performance.now()
 		this.build()
 	}
 	build() {
@@ -118,7 +125,22 @@ export class Overlay {
 		ctx.setLineDash([])
 		ctx.globalAlpha = 1
 		if (b) ctx.restore()
+		const now = performance.now()
+		const dt = Math.min(0.1, (now - this.t) / 1000)
+		this.t = now
+		const marks = this.drawPeek(view, dt)
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+		for (const [x, y, r, color, a] of marks) {
+			ctx.globalAlpha = a
+			ctx.fillStyle = '#fff'
+			ctx.strokeStyle = color
+			ctx.lineWidth = Math.max(1.5, r * 0.45)
+			ctx.beginPath()
+			ctx.arc(x, y, r, 0, Math.PI * 2)
+			ctx.fill()
+			ctx.stroke()
+		}
+		ctx.globalAlpha = 1
 		// far out, trains become pills on the line so they can still be seen and tapped
 		const pill = Math.max(0, Math.min(1, (0.3 - sc) / 0.16))
 		if (pill > 0.01) {
@@ -184,13 +206,20 @@ export class Overlay {
 		}
 		ctx.font = '600 11px Figtree, system-ui, sans-serif'
 		ctx.textBaseline = 'middle'
+		// close in, the followed vehicle is plain to see in the middle of the screen: its badge fades away
+		const close = this.followed != null && sc > 2.2
+		this.badgeA += ((close ? 0 : 1) - this.badgeA) * (1 - Math.exp(-dt * 6))
 		for (const { t, text, sel } of trainLabels) {
 			const x = t.sx, y = t.sy - 14 - Math.min(30, 4 * sc * 3)
 			const w = ctx.measureText(text).width + 18
 			if (x < -50 || x > view.W + 50 || y < -20 || y > view.H + 20) continue
 			if (!sel && !fits(x - w / 2, y - 9, x + w / 2, y + 9)) continue
+			const fade = t.rec.id === this.followed ? this.badgeA : 1
+			if (fade < 0.02) continue
 			const color = this.trains.colors[t.rec.model || t.rec.kind]
-			ctx.globalAlpha = t.ghost && !sel ? 0.7 : 1
+			ctx.globalAlpha = (t.ghost && !sel ? 0.7 : 1) * fade
+			const dir = this.heading(view, t.rec)
+			if (dir) fan(ctx, x, y, w, dir, color)
 			ctx.fillStyle = 'rgba(255,255,255,0.94)'
 			ctx.shadowColor = 'rgba(20,30,40,0.18)'
 			ctx.shadowBlur = 4
@@ -212,6 +241,20 @@ export class Overlay {
 			}
 		}
 		ctx.globalAlpha = 1
+		this.drawStations(view, fits)
+		// fog across a cut (see View.cut)
+		const fog = view.fogAlpha(now)
+		if (fog > 0) {
+			ctx.setTransform(1, 0, 0, 1, 0, 0)
+			ctx.globalAlpha = fog
+			ctx.fillStyle = `rgb(${view.fog.map((c) => Math.round(c * 255)).join(',')})`
+			ctx.fillRect(0, 0, this.c.width, this.c.height)
+			ctx.globalAlpha = 1
+		}
+	}
+	drawStations(view, fits) {
+		const ctx = this.ctx
+		const sc = view.scale, night = view.night
 		// station names
 		const showRapid = sc > 0.07, showCR = sc > 0.3
 		if (showRapid) {
@@ -240,6 +283,140 @@ export class Overlay {
 			}
 		}
 	}
+	// The way a vehicle is going, as a unit vector on screen, or null.
+	heading(view, rec) {
+		let x, y, z, h
+		if (rec.free) {
+			if (rec.fx === undefined) return null
+			;[x, y, z, h] = [rec.fx, rec.fy, 0, rec.fh]
+		} else if (rec.shape && rec.sDisp !== undefined) {
+			// along the track, averaged over a car length so dense vertices don't make it twitch
+			;[x, y, z, h] = rec.shape.pose(rec.sDisp, 12)
+		} else return null
+		z = Math.max(0, z)
+		const [ax, ay] = view.worldToScreen(x, y, z)
+		const [bx, by] = view.worldToScreen(x + Math.cos(h), y + Math.sin(h), z)
+		const L = Math.hypot(bx - ax, by - ay)
+		return L > 1e-6 ? [(bx - ax) / L, (by - ay) / L] : null
+	}
+	// The next 400 m of the followed vehicle's route, painted on the street as a translucent ribbon, with a mark
+	// at each stop along it. It is drawn in the plane like the route lines, but at the track's own depth, so in a
+	// tunnel it leads on from the x-rayed train. Returns the stop marks, to be drawn on top in screen space:
+	// [x, y, radius, colour, alpha].
+	drawPeek(view, dt) {
+		const T = this.trains
+		const rec = this.peek && this.followed != null ? T.vehicles.get(this.followed) : null
+		const ok = rec && rec.shape && !rec.free && rec.sDisp !== undefined
+		// a new vehicle fades in from nothing; on deselection the last one fades out where it was
+		if (ok && rec !== this.peekRec) {
+			this.peekRec = rec
+			this.peekA = 0
+		}
+		this.peekA = Math.max(0, Math.min(1, this.peekA + (ok ? dt : -dt) * 3.5))
+		const r = this.peekRec
+		if (this.peekA <= 0 || !r || !r.shape || r.free || r.sDisp === undefined) return []
+		const sh = r.shape, s0 = r.sDisp, s1 = Math.min(sh.len, s0 + 400)
+		if (s1 - s0 < 5) return []
+		// sample every 3 m, then smooth (the ends stay put) so the published path's kinks round off
+		const n = Math.max(2, Math.ceil((s1 - s0) / 3) + 1)
+		let P = []
+		for (let i = 0; i < n; i++) P.push(sh.at(s0 + ((s1 - s0) * i) / (n - 1)))
+		for (let pass = 0; pass < 2; pass++) {
+			const Q = P.map((p) => [...p])
+			for (let i = 1; i < n - 1; i++) {
+				const k = Math.min(4, i, n - 1 - i)
+				let x = 0, y = 0, z = 0
+				for (let j = i - k; j <= i + k; j++) {
+					x += P[j][0]
+					y += P[j][1]
+					z += P[j][2]
+				}
+				Q[i] = [x / (2 * k + 1), y / (2 * k + 1), z / (2 * k + 1)]
+			}
+			P = Q
+		}
+		const cam = view.cam, sc = view.scale
+		const pts = P.map(([x, y, z]) => plane(cam, x, y, z))
+		const color = T.colors[r.model || r.kind]
+		// narrow far out, about a lane wide close in
+		const px = Math.max(3, Math.min(10, 1.5 + 3 * sc))
+		// drawn solid on a layer of its own, then laid over the map translucent (a translucent stroke would show
+		// darker where its edge and its fill overlap)
+		const L = (this.layer ??= document.createElement('canvas'))
+		if (L.width !== this.c.width || L.height !== this.c.height) {
+			L.width = this.c.width
+			L.height = this.c.height
+		}
+		const g = L.getContext('2d')
+		g.setTransform(1, 0, 0, 1, 0, 0)
+		g.clearRect(0, 0, L.width, L.height)
+		g.setTransform(this.ctx.getTransform())
+		g.lineJoin = 'round'
+		const stroke = (i0, i1, w, style, cap) => {
+			g.lineWidth = w / sc
+			g.strokeStyle = style
+			g.lineCap = cap
+			g.beginPath()
+			for (let i = i0; i <= i1; i++) g[i > i0 ? 'lineTo' : 'moveTo'](...pts[i])
+			g.stroke()
+		}
+		// a darker edge, so even the yellow of the buses holds its own on pale ground
+		stroke(0, n - 1, px + 2, shade(color, 0.62), 'round')
+		stroke(0, n - 1, px, color, 'round')
+		// the last quarter fades out, rubbed away piece by piece
+		g.globalCompositeOperation = 'destination-out'
+		const tail = Math.floor(n * 0.75), steps = 10
+		for (let k = 0; k < steps; k++) {
+			const i0 = tail + Math.floor(((n - 1 - tail) * k) / steps), i1 = tail + Math.floor(((n - 1 - tail) * (k + 1)) / steps)
+			g.globalAlpha = (k + 0.5) / steps
+			if (i1 > i0) stroke(i0, i1, px + 6, '#000', k === steps - 1 ? 'round' : 'butt')
+		}
+		g.globalAlpha = 1
+		g.globalCompositeOperation = 'source-over'
+		const ctx = this.ctx
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.globalAlpha = this.peekA * 0.55
+		ctx.drawImage(L, 0, 0)
+		ctx.restore()
+		// stops along the stretch (rail only: bus stops aren't in transit.json)
+		const marks = []
+		const seen = new Set()
+		for (const id of [r.stopId, ...(r.preds || []).map((p) => p.stop)]) {
+			if (!id || seen.has(id)) continue
+			seen.add(id)
+			const s = T.stopS(sh, id, s0)
+			if (s === undefined || s < s0 + 3 || s > s1) continue
+			const [x, y, z] = sh.at(s)
+			const [sx, sy] = view.worldToScreen(x, y, z)
+			const fade = Math.min(1, 1.25 - (s - s0) / 400 / 0.8)
+			marks.push([sx, sy, Math.max(2.5, px * 0.42), color, this.peekA * Math.max(0.25, fade)])
+		}
+		return marks
+	}
+}
+// A small blunt fan on the edge of a label pill (centred at x, y, w wide, 18 high), pointing along dir.
+function fan(ctx, x, y, w, [dx, dy], color) {
+	// on the rounded end it points out of, where the edge faces that way; heading up or down the screen, it
+	// slides along the flat top or bottom instead of jumping from end to end
+	const cx = x + (w / 2 - 9) * Math.max(-1, Math.min(1, dx * 4))
+	const fx = cx + dx * 5, fy = y + dy * 5
+	const ang = Math.atan2(dy, dx)
+	ctx.beginPath()
+	ctx.moveTo(fx, fy)
+	ctx.arc(fx, fy, 10, ang - 0.55, ang + 0.55)
+	ctx.closePath()
+	ctx.fillStyle = color
+	ctx.strokeStyle = 'rgba(255,255,255,0.94)'
+	ctx.lineWidth = 2
+	ctx.lineJoin = 'round'
+	ctx.stroke()
+	ctx.fill()
+}
+// A hex colour darkened by factor k.
+function shade(hex, k) {
+	const n = parseInt(hex.slice(1), 16)
+	return `rgb(${Math.round(((n >> 16) & 255) * k)},${Math.round(((n >> 8) & 255) * k)},${Math.round((n & 255) * k)})`
 }
 function roundRect(ctx, x, y, w, h, r) {
 	ctx.beginPath()
